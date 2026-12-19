@@ -1,0 +1,76 @@
+# Android AI Live / ADB bridge (opt-in sideload builds)
+
+The Android MCP controlling the phone can use SculptForge's own named tools, not just tap coordinates. The bridge is a local ContentProvider transport to the existing AI Live Unix-domain socket. It uses Android's shell UID and DUMP permission; no TCP port, root, storage permission, background network service, or general-purpose Android code execution is added. The component is disabled in normal builds and cannot be enabled by the store build script. AI Live must be enabled in the app, the user must approve pairing, and the existing file, script, network, membership and studio-policy checks remain in effect.
+
+## Build
+
+From an Android SDK/NDK build environment:
+
+```sh
+scripts/android-build.sh --members --adb-bridge --abi arm64-v8a
+```
+
+This is the upstream member-test APK flavor with the bridge explicitly enabled (it is not a membership bypass). The normal release, Play and store build options remain unchanged. Test APKs use the build machine's debug signing key. Back up/export projects before replacing a differently signed installation.
+
+## Phone MCP transport
+
+Enable Preferences > AI > Let AI tools control this window in SculptForge, then leave its window open. The following commands run **inside** the authorized Android shell; they do not require a computer or switching apps.
+
+```sh
+URI=content://org.sculptforge.app.adbbridge
+content call --uri "$URI" --method open
+```
+
+Send a single compact JSON message (no trailing newline), encoded with base64. This keeps shell quoting and Unicode safe:
+
+```sh
+send() {
+  content call --uri "$URI" --method send --arg "$(printf '%s' "$1" | base64 | tr -d '\r\n')"
+}
+send '{"hello":"sculptforge-live","v":1,"client":"Android MCP"}'
+content read --uri "$URI/reply"
+```
+
+The response is `{"pairing":"waiting"}`. Approve the dialog in the app. Read the next reply to confirm `paired:true`. Alternatively send the six-digit code the user explicitly supplies. Do not read or store a resume secret in public logs. A paired client sends ordinary MCP tool messages:
+
+```sh
+send '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+content read --uri "$URI/reply"
+send '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"scene_overview","arguments":{}}}'
+content read --uri "$URI/reply"
+```
+
+For a PNG result, send a viewport tool and then read **one** image reply using the dedicated binary endpoint:
+
+```sh
+send '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"viewport_image","arguments":{"size":512}}}'
+content read --uri "$URI/image" > /data/local/tmp/sf-view.png
+```
+
+The PNG can be returned by the phone MCP's file reader (for example adb_pull if under its size limit); remove temporary previews after use. For an image plus its metadata, read `/reply` instead, then parse the MCP content array. Do not call both endpoints for the same response.
+
+- Send one request, wait for its response, and check `result.isError` and request id before the next edit. `queued` is not an execution result.
+- `/reply` returns a complete JSON line, up to 64 MiB. `/image` extracts the first PNG from a reply up to 12 MiB. Each complete-line read has a 65-second deadline; a partial or timed-out line closes the socket. For long jobs, use `content call --method poll` on the same URI instead: it returns `waiting` or a base64 chunk of at most 6144 bytes; concatenate decoded bytes until a newline. Do not mix chunk polling with a complete-line read midway through a reply.
+- The bridge accepts up to 64 KiB per request and one queued write. The phone MCP may have a smaller shell command argument limit. Split long sculpt strokes into intentional separate requests or use a staged input file; don't automatically repeat a mutation after a timeout.
+- `content call --uri "$URI" --method close` closes the transport. Use the app's Disconnect control or disable AI Live to revoke pairing and any session grants. The normal pairing and reconnect rules are still used.
+- `scripts/sf-adb-live.sh` is a convenience wrapper for these commands. It runs on Android under shell, not as the app or root.
+
+## Agent modeling workflow
+
+Blender-style iteration works by calling geometry operations, reading measurements and reviewing images rather than tapping UI buttons. Discover names and required parameters through tools/list; the active build's registry is authoritative. The following commands already exist unless noted:
+
+1. Block out major forms (`blockout`, `scene_overview`, `measure`); inspect from several angles with `view_turntable` and `viewport_image`. Keep parts named and separate until the silhouette is right.
+2. Sculpt secondary forms with scene-space `stroke`, detail presets, or viewport-space `stroke_screen`. The latter now validates coordinates, bounds sample count and supports `strict:true` to reject a path that misses the surface without sculpting across the gap. Use short strokes, compare views, then refine.
+3. Add surface detail only after suitable topology/subdivision. Preserve useful paint, sculpt layers and undo; don't remesh indiscriminately.
+4. Prepare non-overlapping UVs (`uv_auto`, `uv_unwrap`, `uv_pack`, `uv_info`). Render a flat orthographic reference, generate or paint a matching reference externally, then use the new `texture_project` command. It bakes Base Color into a separate editable layer; it does not displace geometry.
+5. Example: `{"name":"texture_project","arguments":{"path":"<chosen file>","view":"front","size":"1k","layer":"Face","feather":0.2}}`. The reference must match the active Part's local-space orthographic bounds: +Z front, -Z back, +X right, -X left, +Y top, -Y bottom. Fit the whole part with the original aspect ratio; `margin` adjusts padding. Use a transparent reference where possible. For the next view make another layer, then adjust opacity/blending. Hidden faces, sculpt masks, backfaces and self-occlusion are respected; occlusion by other Parts, arbitrary projection cameras and overlapping UV charts are not handled. On Android start with 1K; 2K is the projection cap. Image inputs are capped at 4096x4096 and 64 MiB compressed.
+6. Use existing material/texture commands for roughness, metallic, normal, height, AO, etc. Check the result under PBR shading (`viewport_shading`) and from several angles. `texture_project` currently transfers Base Color/coverage only, not generated PBR channel maps.
+7. Optimize/decimate with a specific triangle budget, inspect UVs/texture density, save a native project, export GLB, and inspect after reopening. The Android build lacks some desktop Python, third-party process and network-generation capabilities; the bridge does not pretend to implement Blender's bpy or external asset services.
+
+## Validation checklist
+
+- A normal APK has the provider disabled; an explicit bridge APK enables it. Verify that the shell has DUMP and a normal unprivileged app cannot open it.
+- Opening while AI Live is disabled fails. A connected but unpaired client cannot list or mutate tools. Approve, list tools, read scene_overview, capture a PNG, run a short undoable edit, undo, disconnect, and verify another command is refused.
+- Verify Android app lifecycle and screen rotation with active pairing; verify a failed or interrupted reply never triggers automatic replay.
+- The native regression cases in tests/test_texture.cpp exercise orientation, source transparency, undo/redo, self-occlusion and masks. Run the project's `sculptforge_tests texture_project_reference` on a configured build.
+- No Android SDK/device test is implied merely by adding these sources; the APK and device smoke test must pass before use.
