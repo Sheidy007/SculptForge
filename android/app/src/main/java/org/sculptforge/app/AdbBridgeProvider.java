@@ -15,12 +15,18 @@ import android.os.Process;
 import android.os.SystemClock;
 import android.util.Base64;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.json.JSONException;
+
 import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -31,6 +37,7 @@ public final class AdbBridgeProvider extends ContentProvider {
     private static final int SHELL_UID = 2000;
     private static final int MAX_REQUEST = 64 * 1024;
     private static final int MAX_REPLY = 64 * 1024 * 1024;
+    private static final int MAX_IMAGE_REPLY = 12 * 1024 * 1024;
     private static final int POLL_CHUNK = 6144;
     private static final int SOCKET_TICK_MS = 250;
     private static final long REPLY_TIMEOUT_MS = 65000;
@@ -162,8 +169,9 @@ public final class AdbBridgeProvider extends ContentProvider {
     @Override public synchronized ParcelFileDescriptor openFile(Uri uri, String mode)
             throws FileNotFoundException {
         requireShell();
-        if (!"r".equals(mode) || !"/reply".equals(uri.getPath()))
-            throw new FileNotFoundException("expected /reply in read-only mode");
+        final boolean imageOnly = "/image".equals(uri.getPath());
+        if (!"r".equals(mode) || (!"/reply".equals(uri.getPath()) && !imageOnly))
+            throw new FileNotFoundException("expected /reply or /image in read-only mode");
         Session s = session;
         if (s == null || s.closed || !s.reading.compareAndSet(false, true))
             throw new FileNotFoundException("no open session or reader already active");
@@ -175,8 +183,10 @@ public final class AdbBridgeProvider extends ContentProvider {
         }
         Thread reader = new Thread(() -> {
             ParcelFileDescriptor write = pipe[1];
+            boolean completeLine = false;
             try {
                 OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(write);
+                ByteArrayOutputStream json = imageOnly ? new ByteArrayOutputStream() : null;
                 byte[] buffer = new byte[8192];
                 int n = 0;
                 long total = 0;
@@ -188,18 +198,25 @@ public final class AdbBridgeProvider extends ContentProvider {
                     try { b = s.input.read(); }
                     catch (SocketTimeoutException e) { continue; }
                     if (b < 0) throw new IOException("connection closed before reply");
-                    if (++total > MAX_REPLY + 1L) throw new IOException("reply too large");
+                    if (++total > (imageOnly ? MAX_IMAGE_REPLY : MAX_REPLY) + 1L) throw new IOException("reply too large");
                     buffer[n++] = (byte) b;
                     if (n == buffer.length || b == 10) {
-                        out.write(buffer, 0, n);
+                        if (imageOnly) json.write(buffer, 0, n);
+                        else out.write(buffer, 0, n);
                         n = 0;
                     }
-                    if (b == 10) { out.close(); return; }
+                    if (b == 10) {
+                        completeLine = true;
+                        if (imageOnly) out.write(pngFromReply(json.toByteArray()));
+                        out.close();
+                        return;
+                    }
                 }
                 throw new IOException("session closed");
             } catch (IOException e) {
-                // A partially consumed line cannot be retried safely.
-                s.close();
+                // A partially consumed line cannot be retried safely. A complete
+                // non-image error reply, however, need not tear down pairing.
+                if (!completeLine) s.close();
                 try { write.closeWithError(String.valueOf(e.getMessage())); }
                 catch (IOException ignored) {}
             } finally {
@@ -209,6 +226,32 @@ public final class AdbBridgeProvider extends ContentProvider {
         reader.setDaemon(true);
         reader.start();
         return pipe[0];
+    }
+
+    // The phone's MCP can retrieve a real PNG rather than a large JSON/base64
+    // blob. Only an existing MCP image response is accepted, never a file path.
+    private static byte[] pngFromReply(byte[] json) throws IOException {
+        try {
+            JSONObject reply = new JSONObject(new String(json, StandardCharsets.UTF_8));
+            JSONObject result = reply.optJSONObject("result");
+            if (result == null) throw new IOException("not a successful tool result");
+            JSONArray content = result.optJSONArray("content");
+            if (content == null || result.optBoolean("isError", false)) {
+                throw new IOException("tool returned an error or no image");
+            }
+            for (int i = 0; i < content.length(); ++i) {
+                JSONObject item = content.optJSONObject(i);
+                if (item == null || !"image".equals(item.optString("type")) ||
+                        !"image/png".equals(item.optString("mimeType"))) continue;
+                byte[] png = Base64.decode(item.getString("data"), Base64.DEFAULT);
+                if (png.length < 8 || (png[0] & 255) != 137 || png[1] != 80 ||
+                        png[2] != 78 || png[3] != 71) throw new IOException("invalid PNG reply");
+                return png;
+            }
+            throw new IOException("reply has no PNG image");
+        } catch (JSONException | IllegalArgumentException e) {
+            throw new IOException("invalid MCP image reply", e);
+        }
     }
 
     @Override public String getType(Uri uri) { return null; }
