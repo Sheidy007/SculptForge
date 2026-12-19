@@ -90,7 +90,7 @@ glm::vec4 projectionSample(const Image& image, float u, float v) {
     };
     glm::vec4 c = glm::mix(glm::mix(at(x0, y0), at(x1, y0), fx - float(x0)),
                            glm::mix(at(x0, y1), at(x1, y1), fx - float(x0)), fy - float(y0));
-    if (c.a > 0.0f) { c.r *= 255.0f / c.a; c.g *= 255.0f / c.a; c.b *= 255.0f / c.a; }
+    if (c.w > 0.0f) { c.x *= 255.0f / c.w; c.y *= 255.0f / c.w; c.z *= 255.0f / c.w; }
     return c;
 }
 
@@ -171,7 +171,7 @@ CommandResult projectTexture(Document& doc, const Args& a) {
         const float u = uv.x, v = uv.y;
         if (!(u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f)) return;
         const glm::vec4 c = projectionSample(image, u, v);
-        const int alpha = int(std::lround(std::clamp(c.a * weight, 0.0f, 255.0f)));
+        const int alpha = int(std::lround(std::clamp(c.w * weight, 0.0f, 255.0f)));
         if (!alpha) return;
         // A forward-facing triangle may still be behind another one. Compare
         // the first orthographic BVH hit to the texel's actual surface point.
