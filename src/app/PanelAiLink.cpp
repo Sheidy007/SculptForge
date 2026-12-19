@@ -729,7 +729,7 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
         }
         // Real brush stroke in the fixed reference plane. A Move path can end
         // outside the silhouette; all other paths can require surface samples.
-        const std::string brush = argString(args, "brush");
+        if (std::string why; !policyAllowsTool(commands_.find("stroke"), "stroke", &why)) return fail(why);
         const bool strict = argBool(args, "strict", true);
         const double radius = argNumber(args, "radius", 0.04);
         if (!std::isfinite(radius) || radius < 0.001 || radius > 0.5)
@@ -778,6 +778,7 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
     if (name == "texture_reference_image") {
         const Mesh& mesh = doc_.mesh;
         if (!mesh.triangleCount()) return fail("The active Part has no surface");
+        doc_.syncBvh();
         const std::string view = argString(args, "view", "front"), mode = argString(args, "mode", "clay");
         const double requested = argNumber(args, "size", 512.0), aspect = argNumber(args, "aspect", 1.0),
                      margin = argNumber(args, "margin", 0.0);
