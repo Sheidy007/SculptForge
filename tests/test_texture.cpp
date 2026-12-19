@@ -458,6 +458,76 @@ TEST(texture_copies_are_independent) {
     CHECK(paintedTexels(*a.texture) > 0 && paintedTexels(*b.texture) == 0);
 }
 
+TEST(texture_project_reference_orientation_alpha_undo) {
+    Document doc = makeDoc(texturedPlane(8, 128));
+    CommandRegistry reg;
+    const std::string file = tempPath("sf_test_texture_project.png");
+    Image source;
+    source.width = source.height = 8;
+    source.rgba.resize(8 * 8 * 4);
+    for (int y = 0; y < 8; ++y) for (int x = 0; x < 8; ++x) {
+        uint8_t* p = &source.rgba[(y * 8 + x) * 4];
+        p[0] = y < 4 ? 255 : 0; p[1] = 0; p[2] = y < 4 ? 0 : 255;
+        p[3] = x < 2 ? 0 : 255;
+    }
+    std::string err;
+    CHECK(source.savePng(file, err));
+    const auto before = doc.mesh.texture->pixels;
+    CHECK(!reg.execute(doc, "texture_project", {{"path", file}, {"view", std::string("bottom")}}).ok);
+    CHECK(doc.mesh.texture->pixels == before && doc.mesh.texture->layers.empty());
+    CHECK(reg.execute(doc, "texture_project", {{"path", file}, {"view", std::string("top")}}).ok);
+    CHECK(doc.mesh.texture->layers.size() == 1);
+    if (doc.mesh.texture->layers.size() == 1) {
+        const auto& t = *doc.mesh.texture;
+        CHECK(texel(t, 64, 16)[0] > 240 && texel(t, 64, 16)[2] < 15);
+        CHECK(texel(t, 64, 112)[2] > 240 && texel(t, 64, 112)[0] < 15);
+        CHECK(white(texel(t, 8, 64))); // source alpha prevents paint
+        const auto after = t.pixels;
+        CHECK(doc.undo.undo(doc.mesh, doc.bvh));
+        CHECK(doc.mesh.texture->pixels == before && doc.mesh.texture->layers.empty());
+        CHECK(doc.undo.redo(doc.mesh, doc.bvh));
+        CHECK(doc.mesh.texture->pixels == after);
+    }
+    std::filesystem::remove(file);
+}
+
+TEST(texture_project_reference_rejects_occluded_and_masked_texels) {
+    Mesh m = makePlane(4);
+    planarUvs(m);
+    const auto positions = m.positions;
+    const auto triangles = m.triangles;
+    const auto uvs = m.uvs;
+    const uint32_t nv = uint32_t(positions.size());
+    for (auto& uv : m.uvs) uv.x = uv.x * 0.42f + 0.04f;
+    for (auto p : positions) { p.y += 0.5f; m.positions.push_back(p); }
+    for (auto t : triangles) m.triangles.push_back(t + glm::uvec3(nv));
+    for (auto uv : uvs) { uv.x = uv.x * 0.42f + 0.54f; m.uvs.push_back(uv); }
+    m.rebuildTopology();
+    m.texture = makeTexture(128, 128);
+    Document doc = makeDoc(std::move(m));
+    CommandRegistry reg;
+    Image source;
+    source.width = source.height = 4;
+    source.rgba.resize(4 * 4 * 4, 255);
+    for (size_t i = 0; i < source.rgba.size(); i += 4) source.rgba[i + 1] = source.rgba[i + 2] = 0;
+    const std::string file = tempPath("sf_test_texture_project_occlusion.png");
+    std::string err;
+    CHECK(source.savePng(file, err));
+    const Args args{{"path", file}, {"view", std::string("top")}};
+    CHECK(reg.execute(doc, "texture_project", args).ok);
+    if (!doc.mesh.texture->layers.empty()) {
+        const auto& t = *doc.mesh.texture;
+        CHECK(white(texel(t, 32, 64))); // lower plane is occluded by the upper plane
+        CHECK(texel(t, 96, 64)[0] > 240 && texel(t, 96, 64)[1] < 15);
+    }
+    auto& mask = doc.mesh.ensureMask();
+    std::fill(mask.begin(), mask.end(), 1.0f);
+    const size_t count = doc.mesh.texture->layers.size();
+    CHECK(!reg.execute(doc, "texture_project", args).ok);
+    CHECK(doc.mesh.texture->layers.size() == count);
+    std::filesystem::remove(file);
+}
+
 TEST(texture_commands) {
     Document doc = makeDoc(makeIcosphere(2));
     CommandRegistry reg;
