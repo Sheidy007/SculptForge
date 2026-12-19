@@ -34,11 +34,19 @@ jobs:
           sudo ./packaging/linux/apt-retry.sh update -qq
           sudo ./packaging/linux/apt-retry.sh install -y -qq --no-install-recommends ninja-build
           echo "JAVA_HOME=${JAVA_HOME_17_X64}" >> "$GITHUB_ENV"
-      - name: Build ARM64 member test APK with explicit ADB bridge
+      - name: Build ARM64 local fork APK with explicit ADB bridge
         shell: bash
         run: |
           set -o pipefail
-          scripts/android-build.sh --members --adb-bridge --abi arm64-v8a --out build-android/mcp | tee apk-path.txt
+          scripts/android-build.sh --local-fork --adb-bridge --abi arm64-v8a --out build-android/mcp | tee apk-path.txt
+      - name: Verify local fork configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          cache=build-android/mcp/native-arm64-v8a/CMakeCache.txt
+          for option in SCULPTFORGE_MEMBER_SIGNIN SCULPTFORGE_STORE_BILLING SCULPTFORGE_STORE_GATE SCULPTFORGE_EXTERNAL_PAYMENT_LINKS SCULPTFORGE_ANDROID_UPDATE_CHECK; do
+            grep -Fx "$option:BOOL=OFF" "$cache"
+          done
       - name: Verify APK manifest and signature
         shell: bash
         run: |

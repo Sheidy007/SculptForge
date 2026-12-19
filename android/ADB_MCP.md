@@ -1,16 +1,16 @@
 # Android AI Live / ADB bridge (opt-in sideload builds)
 
-The Android MCP controlling the phone can use SculptForge's own named tools, not just tap coordinates. The bridge is a local ContentProvider transport to the existing AI Live Unix-domain socket. It uses Android's shell UID and DUMP permission; no TCP port, root, storage permission, background network service, or general-purpose Android code execution is added. The component is disabled in normal builds and cannot be enabled by the store build script. AI Live must be enabled in the app, the user must approve pairing, and the existing file, script, network, membership and studio-policy checks remain in effect.
+The Android MCP controlling the phone can use SculptForge's own named tools, not just tap coordinates. The bridge is a local ContentProvider transport to the existing AI Live Unix-domain socket. It uses Android's shell UID and DUMP permission; no TCP port, root, storage permission, background network service, or general-purpose Android code execution is added. The component is disabled in normal builds and cannot be enabled by the store build script. AI Live must be enabled in the app, the user must approve pairing, and the existing file, script, network and studio-policy checks remain in effect. The local fork is a separate non-membership build; it never claims an entitlement to upstream paid services.
 
 ## Build
 
 From an Android SDK/NDK build environment:
 
 ```sh
-scripts/android-build.sh --members --adb-bridge --abi arm64-v8a
+scripts/android-build.sh --local-fork --adb-bridge --abi arm64-v8a
 ```
 
-This is the upstream member-test APK flavor with the bridge explicitly enabled (it is not a membership bypass). The normal release, Play and store build options remain unchanged. Test APKs use the build machine's debug signing key. Back up/export projects before replacing a differently signed installation.
+This is the independently built GPL local edition, with the upstream member sign-in, store billing/gate, membership prompts and upstream update check disabled at build time. No member token is created or faked, and upstream server access is unchanged. The normal release, members, Play and store build options remain unchanged. AI Live still requires explicit enablement and pairing. Test APKs use the build machine's debug signing key; Android will reject an in-place update signed with another certificate. Back up/export projects before replacing a differently signed installation.
 
 ## Phone MCP transport
 

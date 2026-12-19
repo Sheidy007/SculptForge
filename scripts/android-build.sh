@@ -6,7 +6,7 @@
 # then the Gradle project around it.
 #
 #   scripts/android-build.sh [--abi arm64-v8a] [--abi x86_64] [--debug] [--unsigned] [--out DIR]
-#                            [--store] [--play] [--members] [--adb-bridge] [--deps DIR]
+#                            [--store] [--play] [--members] [--local-fork] [--adb-bridge] [--deps DIR]
 #
 # The APK is signed with this machine's debug key (a tester build that installs as it is), or with --unsigned left
 # for scripts/android-sign.sh.
@@ -17,6 +17,7 @@
 # Google Play, unsigned: the upload key signs it elsewhere) that targets API 36 (Play's rule since 2026-08-31) and sells the
 # membership through Play Billing (its only extra: the billing library, permissions BILLING and ACCESS_NETWORK_STATE).
 # --members is the members' sideloaded APK: members only through member sign-in (docs/design/member-signin.md).
+# --local-fork builds the GPL local edition: no membership gate, store billing, website membership prompts or upstream update check.
 # --deps DIR builds from sources already on disk instead of downloading: DIR/SDL3, DIR/imgui and DIR/glm hold SDL 3.4.18 (tag
 # release-3.4.18), Dear ImGui v1.91.9 and GLM 1.0.1 (F-Droid's srclibs), the same versions cmake/Fetch.cmake pins.
 #
@@ -30,7 +31,7 @@ if grep -q 'android:allowBackup="true"\|fullBackupContent\|dataExtractionRules' 
 fi
 cd "$(dirname "$0")/.."
 
-abis=() type=release out=build-android unsigned= store= play= members= deps= adb_bridge=
+abis=() type=release out=build-android unsigned= store= play= members= deps= adb_bridge= local_fork=
 while [ $# -gt 0 ]; do
   case $1 in
     --abi) abis+=("$2"); shift ;;
@@ -40,6 +41,7 @@ while [ $# -gt 0 ]; do
     --store) store=1; unsigned=-PsfUnsigned=1 ;;
     --play) store=1; play=1; unsigned=-PsfUnsigned=1 ;;
     --members) members=1 ;;
+    --local-fork) local_fork=1 ;;
     --adb-bridge) adb_bridge=1 ;;
     --deps) deps=$(cd "$2" && pwd); shift ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
@@ -47,6 +49,9 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ ${#abis[@]} -gt 0 ] || abis=(arm64-v8a)
+if [ -n "$local_fork" ] && { [ -n "$store" ] || [ -n "$members" ]; }; then
+  echo "--local-fork cannot be combined with --members, --store or --play" >&2; exit 2
+fi
 bridge_gradle=()
 if [ -n "$adb_bridge" ]; then
   [ -z "$store" ] || { echo "--adb-bridge is only for sideload builds" >&2; exit 2; }
@@ -103,6 +108,11 @@ elif [ -n "$play" ] && [ "${SF_PLAY_SIGNIN:-0}" = 1 ]; then
   member_gradle=(-PsfMember=1)
 else
   member_cmake=(-DSCULPTFORGE_MEMBER_SIGNIN=OFF) # (the same native folder as a members' build: back off)
+fi
+if [ -n "$local_fork" ]; then
+  member_cmake=(-DSCULPTFORGE_MEMBER_SIGNIN=OFF -DSCULPTFORGE_STORE_BILLING=OFF -DSCULPTFORGE_STORE_GATE=OFF
+    -DSCULPTFORGE_EXTERNAL_PAYMENT_LINKS=OFF -DSCULPTFORGE_ANDROID_UPDATE_CHECK=OFF)
+  member_gradle=()
 fi
 deps_cmake=()
 if [ -n "$deps" ]; then
@@ -180,6 +190,7 @@ done
 suffix=-test
 [ $type = debug ] && suffix=-debug
 [ -n "$unsigned" ] && suffix=-unsigned
+[ -z "$local_fork" ] || suffix=-local$suffix
 name=$out/SculptForge-$version-android-$(IFS=+; echo "${abis[*]}")
 if [ -n "$play" ]; then # (the bundle Google Play takes; the upload key signs it in a separate step, never here)
   dest=$name-play.aab
