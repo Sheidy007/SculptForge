@@ -761,6 +761,15 @@ Json mcpLiveTools() {
                          {"elevation", schemaProp("number", "Degrees above the model (default 10).")},
                          {"size", schemaProp("number", "Each view's side in pixels (192-512, default 320).")}}));
     tools.push(viewCloseupTool()); // (one schema with the headless server: cli/McpTools.h)
+    tools.push(liveTool("texture_reference_image",
+        "Transparent orthographic reference PNG of the active Part only, in the exact local frame used by "
+        "texture_project. Generate or paint a matching reference externally, preserve framing, aspect, view "
+        "and margin, then bake. Does not change the mesh or camera.",
+        {{"view", schemaProp("string", "front, back, left, right, top, bottom (default front).")},
+         {"size", schemaProp("number", "Long image side 128..1024 (default 512).")},
+         {"aspect", schemaProp("number", "Width / height, 0.25..4 (default 1).")},
+         {"margin", schemaProp("number", "Padding per side 0..0.5; same as texture_project (default 0).")},
+         {"mode", schemaProp("string", "clay (default, no cast shadows), silhouette or view-space normal colors.")}}));
     tools.push(liveTool(
         "stroke_screen",
         "Brush stroke drawn on the screen, as a user drags across the viewport: points in viewport coordinates "
@@ -802,7 +811,7 @@ bool mcpIsWindowCommand(const std::string& name) { return name == "viewport_shad
 
 bool mcpIsLiveTool(const std::string& name) {
     return name == "viewport_image" || name == "view_set" || name == "view_turntable" || name == "view_closeup" ||
-           name == "stroke_screen";
+           name == "stroke_screen" || name == "texture_reference_image";
 }
 
 } // namespace sf
