@@ -38,7 +38,7 @@ constexpr const char* kSplitPath = "View > Split view";
 
 CanvasRect App::splitPaneRect(int pane) const {
     const CanvasRect c = wholeCanvasRect();
-    if (!uiPrefs_.splitView) return c;
+    if (!uiPrefs_.splitView || aiPresentationMode()) return c;
     pane = std::clamp(pane, 0, 1);
     const float gap = kSplitGap * uiScale_;
     const float ratio = std::clamp(uiPrefs_.splitRatio, kSplitRatioMin, kSplitRatioMax);
@@ -63,6 +63,7 @@ CanvasRect App::splitPaneRect(int pane) const {
 }
 
 int App::splitPaneAt(float x, float y) const {
+    if (aiPresentationMode()) return wholeCanvasRect().contains(x, y) ? splitActive_ : -1;
     if (!uiPrefs_.splitView) return wholeCanvasRect().contains(x, y) ? 0 : -1;
     for (int p = 0; p < 2; ++p)
         if (splitPaneRect(p).contains(x, y)) return p;
@@ -70,7 +71,7 @@ int App::splitPaneAt(float x, float y) const {
 }
 
 void App::splitActivate(int pane) {
-    if (!uiPrefs_.splitView || pane == splitActive_ || pane < 0 || pane > 1) return;
+    if (aiPresentationMode() || !uiPrefs_.splitView || pane == splitActive_ || pane < 0 || pane > 1) return;
     std::swap(camera_, otherCamera_);
     std::swap(autoOrtho_, otherAutoOrtho_);
     splitActive_ = pane;
@@ -148,6 +149,7 @@ void App::splitSwap() {
 }
 
 void App::splitSync() {
+    if (aiPresentationMode()) { updateCameraAspect(); return; }
     if (!uiPrefs_.splitView) return;
     if (!splitOtherReady_) { // the split was on in the saved preferences: the other pane starts once there is a scene
         const AABB scene = sceneBounds();
@@ -176,6 +178,13 @@ float App::splitSecondaryResolution() const {
 }
 
 void App::drawSceneViews(int fbW, int fbH, int samples) {
+    if (aiPresentationMode()) {
+        updateCameraAspect();
+        RenderSettings clean = renderSettings_;
+        clean.wireframe = clean.floorGrid = clean.showMask = clean.showFaceGroups = clean.dimInactive = clean.xray = false;
+        perf_.samplesUsed = renderer_.drawView(camera_, fbW, fbH, clean, canvasViewport(fbW, fbH), samples);
+        return;
+    }
     if (!uiPrefs_.splitView) {
         perf_.samplesUsed = renderer_.drawView(camera_, fbW, fbH, renderSettings_, canvasViewport(fbW, fbH), samples);
         return;
@@ -194,6 +203,12 @@ void App::drawSceneViews(int fbW, int fbH, int samples) {
 }
 
 void App::drawSceneCapture(int w, int h) {
+    if (aiPresentationMode()) {
+        RenderSettings clean = renderSettings_;
+        clean.wireframe = clean.floorGrid = clean.showMask = clean.showFaceGroups = clean.dimInactive = clean.xray = false;
+        renderer_.draw(camera_, w, h, clean, canvasViewport(w, h));
+        return;
+    }
     if (!uiPrefs_.splitView) {
         renderer_.draw(camera_, w, h, renderSettings_, canvasViewport(w, h));
         return;

@@ -865,7 +865,7 @@ int App::runUiTest(int w, int h, int fps) {
         ImGui::LogToBuffer(0); // capture every drawn string (0: don't auto-open tree nodes)
         drawUi();
         liftFieldOverKeyboard(); // (a floating window's field under the on-screen keyboard: SoftKeyboard.h)
-        drawHardwareProfileOverlay();
+        if (!aiPresentationMode()) drawHardwareProfileOverlay();
         if (ImGuiContext* g = ImGui::GetCurrentContext()) demo_->setFrameText(g->LogBuffer.c_str());
         ImGui::LogFinish();
         if (video) demo_->drawOverlay(); // the pointer (and the script's fades), as a demo recording draws them
@@ -1750,7 +1750,7 @@ int App::run() {
             }
         drawUi();
         liftFieldOverKeyboard(); // (a floating window's field under the on-screen keyboard: SoftKeyboard.h)
-        drawHardwareProfileOverlay();
+        if (!aiPresentationMode()) drawHardwareProfileOverlay();
         ImGui::Render();
         logUiDrop(fbW, fbH);
         whatsNewAfterRender();
@@ -4512,7 +4512,9 @@ Mesh& App::displayedMesh() {
 }
 
 void App::syncScene() {
-    if (viewStamps_.empty()) {
+    if (aiPresentationMode()) {
+        renderer_.setReferences({}); // keep references in the project, not over the recorded model
+    } else if (viewStamps_.empty()) {
         renderer_.setReferences(doc_.references); // View > Reference images (ReferenceImages.cpp; not the mesh: always)
     } else { // + View > Frozen views (the canvas edge's stack, laid out for this frame's canvas)
         const CanvasRect c = canvasRect();
@@ -4728,6 +4730,14 @@ void App::drawUi() {
     drawProjectPopups();
     drawDynamicOffer();
     drawResetConfirm();
+    if (aiPresentationMode()) {
+        brushRingDrawn_ = false;
+        // Keep safety/permission questions available, including high-resolution jobs.
+        drawMemoryConfirm();
+        drawVoxelHighResConfirm();
+        drawAiLink();
+        return;
+    }
     drawForgeNotesOverlay(); // a client's markup over the model, in beauty shots too (PanelForgeNotes.cpp)
     if (hideUi_) return; // demos: clean beauty shots
     // Draw order (ui-spec §12): shells, Library, floating windows, then pop-ups and help.

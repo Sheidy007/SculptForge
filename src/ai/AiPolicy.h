@@ -27,6 +27,10 @@ void setStudioAiAllowed(bool on);
 // False on a build with no HTTP transport (the iPad and Android apps: no libcurl there, ai/Http.h): every AI service
 // would fail, so AI is off and locked, and nothing AI is shown (no entry point that can only fail; App Store review).
 bool aiAvailable();
+// Explicit ADB bridge builds have a separate local-only live-control switch.
+// No network AI features are enabled by this capability.
+bool localBridgeAvailable();
+bool liveControlAllowed(bool localBridge = localBridgeAvailable());
 inline constexpr const char* kAiUnavailable = "AI features aren't available in this version of SculptForge yet";
 // True when the environment, --no-ai, studio mode or a studio's policy decides, so the saved choice can't change it.
 bool aiPolicyLocked();

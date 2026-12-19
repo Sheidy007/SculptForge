@@ -52,10 +52,11 @@ done
 if [ -n "$local_fork" ] && { [ -n "$store" ] || [ -n "$members" ]; }; then
   echo "--local-fork cannot be combined with --members, --store or --play" >&2; exit 2
 fi
-bridge_gradle=()
+bridge_gradle=() bridge_cmake=(-DSCULPTFORGE_ANDROID_ADB_LIVE=OFF)
 if [ -n "$adb_bridge" ]; then
   [ -z "$store" ] || { echo "--adb-bridge is only for sideload builds" >&2; exit 2; }
   bridge_gradle=(-PsfAdbBridge=1)
+  bridge_cmake=(-DSCULPTFORGE_ANDROID_ADB_LIVE=ON)
 fi
 if [ -n "$deps" ]; then
   for d in SDL3 imgui glm; do [ -d "$deps/$d" ] || { echo "--deps: $deps/$d is missing" >&2; exit 2; }; done
@@ -132,7 +133,7 @@ for abi in "${abis[@]}"; do
     -DANDROID_ABI="$abi" -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_static \
     -DCMAKE_BUILD_TYPE=$cmake_type -DSCULPTFORGE_USE_SYSTEM_SDL=OFF -DSCULPTFORGE_PLUGINS=OFF \
     -DCMAKE_CXX_SCAN_FOR_MODULES=OFF -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON \
-    ${deps_cmake[@]+"${deps_cmake[@]}"} ${store_cmake[@]+"${store_cmake[@]}"} ${member_cmake[@]+"${member_cmake[@]}"} \
+    ${deps_cmake[@]+"${deps_cmake[@]}"} ${store_cmake[@]+"${store_cmake[@]}"} ${member_cmake[@]+"${member_cmake[@]}"} "${bridge_cmake[@]}" \
     ${CMAKE_CXX_COMPILER_LAUNCHER:+-DCMAKE_C_COMPILER_LAUNCHER=$CMAKE_CXX_COMPILER_LAUNCHER -DCMAKE_CXX_COMPILER_LAUNCHER=$CMAKE_CXX_COMPILER_LAUNCHER}
   cmake --build "$b" --target sculptforge -- -k 0 # (all compile errors in one CI run)
   mkdir -p "$jni/$abi"

@@ -171,3 +171,22 @@ TEST(ai_switch_off_sends_nothing) {
     CHECK(!comfy::checkServer("http://127.0.0.1:9", info, err, 1));
     CHECK(httpRequestCount() > before);
 }
+
+TEST(ai_switch_local_live_without_http) {
+    AiState restore;
+    setHttpTransportMissingForTests(true);
+    setAiEnabled(false);
+    CHECK(!aiAvailable());
+    CHECK(!liveControlAllowed(false)); // desktop behavior unchanged
+    CHECK(liveControlAllowed(true));  // explicit local bridge, independent of HTTP
+    CHECK(!aiFeaturesAllowed(true));
+    CommandRegistry r = registryWithAi();
+    for (const std::string& name : aiCommandNames()) CHECK(!r.find(name));
+    setEnv("SF_AI", "off");
+    CHECK(!liveControlAllowed(true));
+    setEnv("SF_AI", nullptr);
+    setAiForcedOff(true);
+    CHECK(!liveControlAllowed(true));
+    setAiForcedOff(false);
+    setHttpTransportMissingForTests(false);
+}

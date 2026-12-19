@@ -108,8 +108,9 @@ void App::registerPolicyTestCommand() {
 }
 
 void App::registerAiActions() {
-    if (!ai::aiAvailable()) return; // (no transport: no AI switch to find either; Preferences > AI says why)
-    // The switch itself: always there, so the command palette finds "AI" to turn it back on.
+    if (!ai::aiAvailable() && !ai::localBridgeAvailable()) return;
+    if (ai::aiAvailable()) {
+    // Online AI remains unavailable on Android; only register this switch when it can work.
     Action sw;
     sw.id = "prefs.ai_features";
     sw.label = "Enable AI features";
@@ -120,6 +121,7 @@ void App::registerAiActions() {
     sw.checked = [] { return ai::aiEnabled(); };
     sw.enabled = [] { return !ai::aiPolicyLocked(); };
     actions_.add(std::move(sw));
+    }
     if (!actions_.find("prefs.ai_live")) { // live mode (PanelAiLink.cpp): its switch and the kill switch
         Action live;
         live.id = "prefs.ai_live";
@@ -130,7 +132,7 @@ void App::registerAiActions() {
                            "the network ask first. Nothing listens on the network.";
         live.run = [this] { setAiLiveControl(!aiSettings_.liveControl); };
         live.checked = [this] { return aiSettings_.liveControl; };
-        live.enabled = [] { return ai::aiEnabled() && policy::mcpLiveAllowed(); };
+        live.enabled = [] { return ai::liveControlAllowed(); };
         actions_.add(std::move(live));
         Action cut;
         cut.id = "ai.live_disconnect";
@@ -141,6 +143,7 @@ void App::registerAiActions() {
         cut.enabled = [this] { return aiLinkStateValue() >= 2; };
         actions_.add(std::move(cut));
     }
+    if (!ai::aiAvailable()) return; // no cloud tools in the local Android build
     commands_.remove("ai_features"); // (called again when AI is turned back on)
     commands_.add({"ai_features", "Turn the AI features on or off (Preferences > AI > Enable AI features).",
                    {{"on", ParamSpec::Type::Bool, "true: on, false: off.", true}},
@@ -222,6 +225,11 @@ void App::applyAiFeatures(bool on, bool save) {
 void App::drawAiPrefs() {
     if (!ai::aiAvailable()) { // (the iPad and Android apps: no way to reach an AI service yet, so nothing to set)
         ImGui::TextWrapped("%s.", tr(ai::kAiUnavailable));
+        if (ai::localBridgeAvailable()) {
+            ImGui::Spacing();
+            ImGui::TextWrapped("%s", tr("Local AI control does not require an online AI provider."));
+            drawAiLinkPrefs();
+        }
         return;
     }
     const bool locked = ai::aiPolicyLocked();

@@ -39,6 +39,10 @@ option(SCULPTFORGE_MAC_SELF_UPDATE "The update banner's Update button replaces t
 # Android: the once-a-day update check (the banner links to the download page; no in-app APK install). ON for the
 # sideloaded APKs; a Play or F-Droid build sets it OFF (the store updates it).
 option(SCULPTFORGE_ANDROID_UPDATE_CHECK "Android: check the website for a newer version once a day (OFF for store builds)" ON)
+option(SCULPTFORGE_ANDROID_ADB_LIVE "Explicit local Android ADB MCP bridge (no cloud AI required)" OFF)
+if(SCULPTFORGE_ANDROID_ADB_LIVE AND NOT ANDROID)
+  message(FATAL_ERROR "SCULPTFORGE_ANDROID_ADB_LIVE is only for Android")
+endif()
 # Membership sold through the store's billing (core/StoreMembership.h, app/StoreBilling.h): ON only for the Google Play build
 # (scripts/android-build.sh --play), which also adds the Play Billing Library on the Java side (Gradle -PsfPlay). Never in the
 # desktop builds, the sideloaded APK or F-Droid. Needs SCULPTFORGE_EXTERNAL_PAYMENT_LINKS OFF (no website membership in it).
@@ -519,6 +523,7 @@ elseif(APPLE)
 endif()
 find_package(Threads REQUIRED)
 target_link_libraries(sculptforge_ai PUBLIC sculptforge_core Threads::Threads)
+target_compile_definitions(sculptforge_ai PRIVATE SF_ANDROID_ADB_LIVE=$<BOOL:${SCULPTFORGE_ANDROID_ADB_LIVE}>)
 # OFF: no HTTP transport at all (the Python wheels: no libcurl to bundle, and a library that never reaches the network);
 # the AI service commands then say so.
 option(SCULPTFORGE_HTTP "HTTPS for AI services and the brush gallery (WinHTTP or libcurl)" ON)

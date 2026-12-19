@@ -89,3 +89,7 @@ Blender-style iteration works by calling geometry operations, reading measuremen
 - Verify Android app lifecycle and screen rotation with active pairing; verify a failed or interrupted reply never triggers automatic replay.
 - The native regression cases in tests/test_texture.cpp exercise orientation, source transparency, undo/redo, self-occlusion and masks. Run the project's `sculptforge_tests texture_project_reference` on a configured build.
 - No Android SDK/device test is implied merely by adding these sources; the APK and device smoke test must pass before use.
+
+## Local presentation mode
+
+Explicit ADB-bridge builds also compile the local-only live-control switch independently of HTTP. Online AI features remain unavailable; policy restrictions, SF_AI=off and --no-ai remain effective. Enable Preferences > AI > Let AI tools control this window, approve pairing, then the app presents the model without editor chrome, reference overlays, floor grid, mask tint, wireframe, group colors or split panes. The original settings and reference images are not edited. The footer provides Exit AI mode (disables the listener and revokes the session) and the actual tool activity, waiting, or failure status. Each accepted operation is queued for a frame before execution and its result is displayed before the next queued operation. Long synchronous native operations may still block frame rendering; this is not a video recorder or a promise of continuous progress. Confirmation dialogs remain available.

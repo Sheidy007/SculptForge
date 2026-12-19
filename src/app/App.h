@@ -1047,6 +1047,8 @@ private:
     int aiLinkStateValue() const;  // UI tests: 0 off, 1 listening, 2 waiting for approval, 3 connected, 4 asking
     std::string aiLinkClient() const; // the connected (or asking) tool's name, "" without one
     std::vector<std::string> aiLinkPickedPaths_; // files the user chose this run (each connection starts with them)
+    bool aiPresentationMode() const; // paired, explicit local Android bridge only
+    void aiLinkQueue(const link::AiLinkCall& call);
     void aiLinkExecute(const link::AiLinkCall& call);
     uint32_t activePartInfoId() const;
     void labelAiUndo(uint32_t part, size_t undoCountBefore, uint64_t revisionBefore); // "AI: " on the new undo steps

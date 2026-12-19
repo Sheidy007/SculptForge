@@ -57,6 +57,35 @@ constexpr double kResumeSeconds = 600.0;   // a dropped link's client may come b
 // scene, however often an AI tool replaces its own; the next one asks again.
 constexpr int kGrantedSceneReplaces = 3;
 
+// Show real tool names and selected non-path arguments, not invented progress.
+std::string activityLabel(const link::AiLinkCall& call) {
+    const std::string& n = call.name;
+    if (n == "stroke" || n == "stroke_screen" || n == "stroke_reference")
+        return std::string(tr("Sculpting")) + ": " + argString(call.args, "brush", "Brush");
+    if (n == "part_append" || n == "part_primitive" || n == "new_sphere")
+        return std::string(tr("Building geometry")) + ": " + argString(call.args, "name", argString(call.args, "type", n));
+    if (n == "transform") return tr("Transforming geometry");
+    if (n == "remesh" || n == "qremesh" || n == "subdivide" || n == "decimate")
+        return std::string(tr("Updating topology")) + ": " + n;
+    if (n == "view_set") return std::string(tr("Checking view")) + ": " + argString(call.args, "preset", n);
+    if (n == "reference_compare") return tr("Comparing with reference");
+    if (n == "viewport_image" || n == "view_closeup" || n == "view_turntable") return tr("Inspecting model");
+    if (n == "texture_project") return tr("Projecting texture");
+    return n;
+}
+
+std::string activityEllipsis(std::string text, float width) {
+    if (ImGui::CalcTextSize(text.c_str()).x <= width) return text;
+    const std::string dots = "...";
+    if (ImGui::CalcTextSize(dots.c_str()).x > width) return {};
+    while (!text.empty() && ImGui::CalcTextSize((text + dots).c_str()).x > width) {
+        size_t at = text.size() - 1;
+        while (at > 0 && (static_cast<unsigned char>(text[at]) & 0xc0) == 0x80) --at;
+        text.resize(at);
+    }
+    return text + dots;
+}
+
 double seconds() { return double(SDL_GetTicksNS()) * 1e-9; }
 
 // The dialogs look like the app's others (Save changes?, Delete brush): text wrapped at one width, the answer first
@@ -161,6 +190,9 @@ struct App::AiLinkState {
         std::chrono::steady_clock::time_point start;
     };
     std::optional<Running> running;
+    std::optional<link::AiLinkCall> queued; // one frame to display the next real operation before executing
+    std::string activity;
+    bool activityError = false;
     std::string error; // why the listener isn't running
     int commands = 0;  // tool calls run this connection
 
@@ -225,21 +257,21 @@ void App::AiLinkStateDeleter::operator()(AiLinkState* s) const {
 // ---------------------------------------------------------------------------
 
 void App::setAiLiveControl(bool on) {
-    if (std::string why; on && !policy::mcpLiveAllowed(&why)) {
-        status_ = why;
+    if (on && !ai::liveControlAllowed()) {
+        status_ = tr("Local AI control is disabled by policy or configuration.");
         return;
     }
     aiSettings_.liveControl = on;
     std::string err;
     if (!uiConfigDeterministic_ && !aiSettingsPath_.empty() && !aiSettings_.save(aiSettingsPath_, err)) status_ = err;
     syncAiLink();
-    if (!aiLink_ && on && ai::aiEnabled()) return; // (status_ says why)
+    if (!aiLink_ && on && ai::liveControlAllowed()) return; // (status_ says why)
     status_ = on && aiLink_ ? tr("AI tools can ask to control this window (Preferences > AI)")
                             : tr("AI tools can't control this window");
 }
 
 void App::syncAiLink() {
-    const bool want = ai::aiEnabled() && aiSettings_.liveControl && policy::mcpLiveAllowed(); // (a policy: never listen)
+    const bool want = aiSettings_.liveControl && ai::liveControlAllowed(); // (a policy: never listen)
     if (want == bool(aiLink_)) return;
     if (!want) {
         if (aiLink_ && aiLink_->session) consoleEcho("ai_live", {}, {true, "AI tool disconnected"});
@@ -303,9 +335,14 @@ int App::aiLinkStateValue() const {
     return aiLink_->confirm ? 4 : 3;
 }
 
+bool App::aiPresentationMode() const {
+    return ai::localBridgeAvailable() && aiLink_ && aiLink_->session && !aiLink_->closing &&
+           aiLink_->session->state() == link::AiLinkSession::State::Paired;
+}
+
 void App::drawAiLinkPrefs() {
-    if (!ai::aiEnabled()) return;
-    if (!policy::mcpLiveAllowed()) { // the studio's policy says never: the switch stays off and nothing listens
+    if (!ai::aiEnabled() && !ai::localBridgeAvailable()) return;
+    if (!ai::liveControlAllowed()) { // the studio's policy says never: the switch stays off and nothing listens
         ImGui::BeginDisabled();
         bool off = false;
         ImGui::Checkbox(tr("Let AI tools control this window##prefs.ai_live"), &off);
@@ -347,6 +384,9 @@ void App::pollAiLink() {
             s.grantedReplaces = 0;
             s.closing = false;
             s.running.reset();
+            s.queued.reset();
+            s.activity.clear();
+            s.activityError = false;
             s.session->policy.projectDir = macroProjectDir();
             for (const std::string& p : aiLinkPickedPaths_) s.session->policy.addPicked(p);
             s.waiting.clear();
@@ -368,12 +408,15 @@ void App::pollAiLink() {
             s.waiting.clear();
             s.confirm.reset();
             s.running.reset();
+            s.queued.reset();
+            s.activity.clear();
+            s.activityError = false;
             s.approving = false;
         } else if (s.session) {
             s.waiting.push_back(std::move(e.line));
         }
     }
-    if (!s.session) return;
+    if (!s.session || s.closing) return;
     if (s.approving && seconds() - s.approvalSince > kApprovalSeconds) {
         s.send(s.session->deny());
         s.approving = false;
@@ -388,10 +431,20 @@ void App::pollAiLink() {
         labelAiUndo(r.part, r.undoCount, r.revision);
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - r.start).count();
         auditLive(s.session->client(), r.call.name, r.call.args, done.ok, done.message, int64_t(ms));
+        s.activity = activityLabel(r.call);
+        s.activityError = !done.ok;
         s.send(link::AiLinkSession::resultReply(r.call.id, done.ok, done.message));
+        if (aiPresentationMode()) { redrawIn(0.0); return; }
+    }
+    if (s.queued && !s.confirm && !s.running) {
+        auto call = std::move(*s.queued);
+        s.queued.reset();
+        aiLinkExecute(call);
+        redrawIn(0.0); // draw the edited model before another tool call
+        return;
     }
     // One message at a time; none while a dialog waits for the user or a command works on a worker.
-    while (!s.waiting.empty() && !s.confirm && !s.running && s.session && s.session->state() != link::AiLinkSession::State::Closed) {
+    while (!s.waiting.empty() && !s.confirm && !s.running && !s.queued && s.session && s.session->state() != link::AiLinkSession::State::Closed) {
         const bool wasPairing = s.session->state() == link::AiLinkSession::State::Pairing;
         const bool wasHello = s.session->state() == link::AiLinkSession::State::Hello;
         const std::string line = std::move(s.waiting.front());
@@ -437,13 +490,17 @@ void App::pollAiLink() {
         case K::Execute:
         case K::Confirm: {
             const std::string& name = step.call.name;
+            s.activity = activityLabel(step.call);
+            s.activityError = false;
             const Command* cmd = commands_.find(name);
             if (!cmd && !mcpIsLiveTool(name)) {
+                s.activityError = true;
                 s.send(link::AiLinkSession::resultReply(step.call.id, false, "Unknown tool: " + name));
                 break;
             }
             if (std::string why; !policyAllowsTool(mcpIsLiveTool(name) ? nullptr : cmd, name, &why) ||
                                  (audit::required() && !audit::writable(&why))) {
+                s.activityError = true;
                 auditLive(s.session->client(), name, step.call.args, false, why);
                 s.send(link::AiLinkSession::resultReply(step.call.id, false, why));
                 break;
@@ -463,6 +520,7 @@ void App::pollAiLink() {
                 if (keptScene || !scene) d = {};
             }
             if (d.verdict == link::AiVerdict::Deny) {
+                s.activityError = true;
                 auditLive(s.session->client(), name, step.call.args, false, d.reason);
                 s.send(link::AiLinkSession::resultReply(step.call.id, false, d.reason));
             } else if (d.verdict == link::AiVerdict::Confirm) {
@@ -473,7 +531,7 @@ void App::pollAiLink() {
                 s.focusDialog = true;
                 status_ = std::string(tr("Your AI tool asks: ")) + shown;
             } else {
-                aiLinkExecute(step.call);
+                aiLinkQueue(step.call);
                 if (keptScene) {
                     status_ = tr("Previous scene kept (File menu)");
                     statusWholeFor_ = status_;
@@ -486,9 +544,19 @@ void App::pollAiLink() {
     }
 }
 
+void App::aiLinkQueue(const link::AiLinkCall& call) {
+    if (!aiPresentationMode()) { aiLinkExecute(call); return; }
+    aiLink_->activity = activityLabel(call);
+    aiLink_->activityError = false;
+    aiLink_->queued = call;
+    redrawIn(0.0); // show the operation before a synchronous native edit can block drawing
+}
+
 void App::aiLinkExecute(const link::AiLinkCall& call) {
     AiLinkState& s = *aiLink_;
     ++s.commands;
+    s.activity = activityLabel(call);
+    s.activityError = false;
     const auto start = std::chrono::steady_clock::now();
     const auto elapsedMs = [&] {
         return int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
@@ -496,6 +564,7 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
     if (mcpIsLiveTool(call.name)) {
         bool ok = true;
         Json content = aiLiveTool(call.name, call.args, ok);
+        s.activityError = !ok;
         auditLive(s.session->client(), call.name, call.args, ok, ok ? "" : "failed", elapsedMs()); // (never the image)
         s.send(link::AiLinkSession::contentReply(call.id, std::move(content), !ok));
         return;
@@ -509,6 +578,7 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
         s.running = AiLinkState::Running{call, part, before, revision, start};
         return;
     }
+    s.activityError = !lastCommandOk_;
     labelAiUndo(part, before, revision);
     auditLive(s.session->client(), call.name, call.args, lastCommandOk_, status_, elapsedMs());
     s.send(link::AiLinkSession::resultReply(call.id, lastCommandOk_, status_));
@@ -994,6 +1064,43 @@ void App::drawAiLink() {
     }
     if (s.session->state() != link::AiLinkSession::State::Paired) return;
 
+    if (aiPresentationMode()) {
+        const float margin = 12.0f * sc;
+        const float width = std::max(1.0f, std::min(540.0f * sc, vp->WorkSize.x - 2.0f * margin));
+        const float bottom = vp->WorkPos.y + vp->WorkSize.y - homeIndicatorInset() - margin;
+        ImGui::SetNextWindowPos(ImVec2(centre.x, bottom), ImGuiCond_Always, ImVec2(0.5f, 1.0f));
+        ImGui::SetNextWindowSize(ImVec2(width, 0.0f), ImGuiCond_Always);
+        ImGui::SetNextWindowBgAlpha(0.91f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0f * sc);
+        bool exit = false;
+        if (ImGui::Begin("##ai_presentation_footer", nullptr,
+                         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
+                         ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove)) {
+            exit = ImGui::Button(tr("Exit AI mode"), ImVec2(-1.0f, std::max(38.0f * sc, ImGui::GetFrameHeight())));
+            ImGui::Separator();
+            const bool busy = bool(s.queued) || bool(s.running);
+            std::string message;
+            if (s.confirm) message = std::string(tr("Waiting for approval")) + ": " + s.activity;
+            else if (s.activityError) message = std::string(tr("AI operation failed")) + ": " + s.activity;
+            else if (busy) message = s.activity + (s.running && !status_.empty() ? " - " + status_ : "");
+            else message = std::string(tr("Waiting for next command")) + (s.activity.empty() ? "" : " - " + s.activity);
+            ImGui::TextColored(s.activityError ? theme::danger : theme::accent, "%s", busy ? ICON_LC_LOADER : ICON_LC_SPARKLES);
+            ImGui::SameLine();
+            const std::string shown = activityEllipsis(message, ImGui::GetContentRegionAvail().x);
+            ImGui::TextUnformatted(shown.c_str());
+            if (ImGui::IsItemHovered() && shown != message) ImGui::SetTooltip("%s", message.c_str());
+            if (busy) redrawIn(0.15);
+        }
+        ImGui::End();
+        ImGui::PopStyleVar();
+        if (exit) {
+            setAiLiveControl(false); // revoke the listener and resume secret, not only the layout
+            updateCameraAspect();
+            redrawIn(0.0);
+            return; // s was destroyed by syncAiLink
+        }
+    } else {
     // The badge: bottom right of the canvas (clear of the history strip on top), while connected.
     const CanvasRect c = wholeCanvasRect();
     ImGui::SetNextWindowPos(ImVec2(c.x + c.w - 12 * sc, c.y + c.h - 12 * sc), ImGuiCond_Always, ImVec2(1.0f, 1.0f));
@@ -1028,6 +1135,7 @@ void App::drawAiLink() {
     ImGui::End();
     ImGui::PopStyleColor();
     ImGui::PopStyleVar();
+    }
 
     if (!s.confirm) return;
     ImGui::SetNextWindowPos(centre, ImGuiCond_Always, ImVec2(0.5f, 0.5f)); // (Appearing: an auto-sized window has no size yet)
@@ -1093,11 +1201,12 @@ void App::drawAiLink() {
         // The user said yes to this file: later steps may use it without asking again (as if picked).
         for (const char* key : {"path", "file", "folder", "out"})
             if (const std::string f = argString(p.call.args, key); !f.empty()) aiLinkPicked(f);
-        aiLinkExecute(p.call);
+        aiLinkQueue(p.call);
     } else if (!open) {
         auditLive(s.session->client(), s.confirm->call.name, s.confirm->call.args, false, "Declined by the user");
         s.send(link::AiLinkSession::declinedReply(s.confirm->call.id, s.confirm->call.name));
         s.confirm.reset();
+        s.activityError = true;
         status_ = tr("AI step declined");
     }
 }

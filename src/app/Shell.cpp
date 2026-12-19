@@ -1287,12 +1287,12 @@ ShellGeometry App::shellGeometry() const {
     return computeShell(layout_, float(w), float(h), uiScale_, topInset(), shellMetrics());
 }
 
-CanvasRect App::canvasRect() const { return uiPrefs_.splitView ? splitPaneRect(splitActive_) : wholeCanvasRect(); }
+CanvasRect App::canvasRect() const { return uiPrefs_.splitView && !aiPresentationMode() ? splitPaneRect(splitActive_) : wholeCanvasRect(); }
 
 CanvasRect App::wholeCanvasRect() const {
     int w = 0, h = 0;
     SDL_GetWindowSize(window_, &w, &h);
-    if (hideUi_) return {0.0f, 0.0f, float(std::max(w, 1)), float(std::max(h, 1))};
+    if (hideUi_ || aiPresentationMode()) return {0.0f, 0.0f, float(std::max(w, 1)), float(std::max(h, 1))};
     CanvasRect c = computeShell(layout_, float(w), float(h), uiScale_, topInset(), shellMetrics()).canvas;
     // On whole framebuffer pixels, as canvasViewport draws it: with a fractional rect (HiDPI, UI scales) the view
     // was drawn up to half a pixel from where the rays for the brush were cast.
@@ -1421,7 +1421,7 @@ Renderer::Viewport App::canvasViewportOf(const CanvasRect& c, int fbWidth, int f
 void App::updateCameraAspect() {
     const CanvasRect c = canvasRect();
     camera_.aspect = c.w / std::max(c.h, 1.0f);
-    if (uiPrefs_.splitView) {
+    if (uiPrefs_.splitView && !aiPresentationMode()) {
         const CanvasRect o = splitPaneRect(1 - splitActive_);
         otherCamera_.aspect = o.w / std::max(o.h, 1.0f);
     }

@@ -61,7 +61,7 @@ jobs:
         if: always() && !cancelled()
         run: ccache -s
       - name: Run targeted tests
-        run: build-mcp-tests/sculptforge_tests texture_project_reference reference_agent_calibration_and_brush_controls ai_link_policy
+        run: build-mcp-tests/sculptforge_tests texture_project_reference reference_agent_calibration_and_brush_controls ai_link_policy ai_switch_local_live_without_http
   apk:
     needs: preflight
     runs-on: ubuntu-24.04
@@ -120,6 +120,7 @@ jobs:
         run: |
           set -euo pipefail
           cache=build-android/mcp/native-arm64-v8a/CMakeCache.txt
+          grep -Fx "SCULPTFORGE_ANDROID_ADB_LIVE:BOOL=ON" "$cache"
           for option in SCULPTFORGE_MEMBER_SIGNIN SCULPTFORGE_STORE_BILLING SCULPTFORGE_STORE_GATE SCULPTFORGE_EXTERNAL_PAYMENT_LINKS SCULPTFORGE_ANDROID_UPDATE_CHECK; do
             grep -Fx "$option:BOOL=OFF" "$cache"
           done

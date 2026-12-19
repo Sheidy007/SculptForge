@@ -29,6 +29,22 @@ void setStudioAiAllowed(bool on) { gStudioAllows = on; }
 
 bool aiAvailable() { return httpTransportAvailable(); }
 
+bool localBridgeAvailable() {
+#if defined(__ANDROID__) && defined(SF_ANDROID_ADB_LIVE) && SF_ANDROID_ADB_LIVE
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool liveControlAllowed(bool localBridge) {
+    if (!localBridge) return aiEnabled() && policy::mcpLiveAllowed();
+    // The local transport is independent of HTTP availability, not of explicit
+    // administrator policy or --no-ai / SF_AI=off.
+    return !gForcedOff && !studioOff() && !managedOff() &&
+           aiEnvOverride() != AiOverride::Off && policy::mcpLiveAllowed();
+}
+
 AiOverride aiEnvOverride() {
     const char* v = std::getenv("SF_AI");
     if (!v) return AiOverride::None;
