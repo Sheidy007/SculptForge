@@ -392,6 +392,18 @@ void registerReferenceCommands(CommandRegistry& registry) {
                   }});
     std::vector<ParamSpec> withIndex = {{"index", T::Number, "Which reference, from 0 (default: the last added).", false}};
     withIndex.insert(withIndex.end(), setParams.begin(), setParams.end());
+    registry.add({"reference_list", "List loaded reference indices, planes, fixed calibration and image dimensions.",
+                  {}, [](Document& doc, const Args&) -> CommandResult {
+                      std::string out;
+                      for (size_t i = 0; i < doc.references.size(); ++i) {
+                          const auto& r = doc.references[i];
+                          out += std::to_string(i) + ": " + r.name + ", " + modeName(r.mode) + ", " +
+                                 planeName(r.plane) + ", height " + std::to_string(r.sceneHeight) + ", origin " +
+                                 std::to_string(r.origin.x) + "," + std::to_string(r.origin.y) + "," + std::to_string(r.origin.z) +
+                                 ", image " + (r.image ? std::to_string(r.image->width) + "x" + std::to_string(r.image->height) : "missing") + "\n";
+                      }
+                      return {true, out.empty() ? "No reference images" : out};
+                  }});
     registry.add({"reference_set", "Place and set up a reference image.", withIndex,
                   [place](Document& doc, const Args& a) -> CommandResult {
                       if (doc.references.empty()) return {false, "No reference images"};
