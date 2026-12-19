@@ -23,6 +23,8 @@ import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.SocketTimeoutException;
@@ -41,7 +43,10 @@ public final class AdbBridgeProvider extends ContentProvider {
     private static final int POLL_CHUNK = 6144;
     private static final int SOCKET_TICK_MS = 250;
     private static final long REPLY_TIMEOUT_MS = 65000;
+    private static final long MAX_UPLOAD = 32L * 1024 * 1024;
+    private static final int MAX_UPLOADS = 8;
     private Session session;
+    private boolean uploading;
 
     private static void requireShell() {
         // Manifest DUMP is defense in depth. Other apps (even with DUMP) and
@@ -66,6 +71,7 @@ public final class AdbBridgeProvider extends ContentProvider {
         final ArrayBlockingQueue<byte[]> pending = new ArrayBlockingQueue<>(1);
         final Thread writer;
         volatile boolean closed;
+        volatile String imageInfo = "";
 
         Session(LocalSocket socket) throws IOException {
             this.socket = socket;
@@ -98,6 +104,22 @@ public final class AdbBridgeProvider extends ContentProvider {
 
     @Override public synchronized Bundle call(String method, String arg, Bundle extras) {
         requireShell();
+        if ("image_path".equals(method)) {
+            if (!validImageName(arg)) return result("error", "invalid image name");
+            File f = new File(inbox(), arg);
+            if (uploading) return result("busy", "upload in progress");
+            if (!f.isFile()) return result("error", "image not found");
+            return result("ready", f.getAbsolutePath());
+        }
+        if ("clear_images".equals(method)) {
+            if (uploading) return result("busy", "upload in progress");
+            File[] files = inbox().listFiles();
+            if (files != null) for (File f : files) {
+                if (validImageName(f.getName()) && f.isFile() && !f.delete())
+                    return result("error", "cannot remove " + f.getName());
+            }
+            return result("cleared", null);
+        }
         if ("status".equals(method)) {
             return result(session != null && !session.closed ? "open" : "closed", null);
         }
@@ -127,6 +149,7 @@ public final class AdbBridgeProvider extends ContentProvider {
         }
         Session s = session;
         if (s == null || s.closed) return result("error", "open a session first");
+        if ("last_image_info".equals(method)) return result("ok", s.imageInfo);
         if ("send".equals(method)) {
             if (arg == null || arg.length() > ((MAX_REQUEST + 2) / 3) * 4)
                 return result("error", "request missing or too large");
@@ -140,8 +163,9 @@ public final class AdbBridgeProvider extends ContentProvider {
                 return result("error", "expected one JSON line without CR/LF/NUL");
             byte[] framed = java.util.Arrays.copyOf(request, request.length + 1);
             framed[framed.length - 1] = 10;
-            return s.pending.offer(framed) ? result("queued", null)
-                    : result("busy", "write queue full; request not accepted");
+            if (!s.pending.offer(framed)) return result("busy", "write queue full; request not accepted");
+            s.imageInfo = "";
+            return result("queued", null);
         }
         if ("poll".equals(method)) {
             if (!s.reading.compareAndSet(false, true)) return result("busy", "reader active");
@@ -169,6 +193,10 @@ public final class AdbBridgeProvider extends ContentProvider {
     @Override public synchronized ParcelFileDescriptor openFile(Uri uri, String mode)
             throws FileNotFoundException {
         requireShell();
+        if ("w".equals(mode) && uri.getPathSegments().size() == 2 &&
+                "input".equals(uri.getPathSegments().get(0))) {
+            return openImageUpload(uri.getPathSegments().get(1));
+        }
         final boolean imageOnly = "/image".equals(uri.getPath());
         if (!"r".equals(mode) || (!"/reply".equals(uri.getPath()) && !imageOnly))
             throw new FileNotFoundException("expected /reply or /image in read-only mode");
@@ -207,7 +235,7 @@ public final class AdbBridgeProvider extends ContentProvider {
                     }
                     if (b == 10) {
                         completeLine = true;
-                        if (imageOnly) out.write(pngFromReply(json.toByteArray()));
+                        if (imageOnly) out.write(pngFromReply(json.toByteArray(), s));
                         out.close();
                         return;
                     }
@@ -230,7 +258,7 @@ public final class AdbBridgeProvider extends ContentProvider {
 
     // The phone's MCP can retrieve a real PNG rather than a large JSON/base64
     // blob. Only an existing MCP image response is accepted, never a file path.
-    private static byte[] pngFromReply(byte[] json) throws IOException {
+    private static byte[] pngFromReply(byte[] json, Session s) throws IOException {
         try {
             JSONObject reply = new JSONObject(new String(json, StandardCharsets.UTF_8));
             JSONObject result = reply.optJSONObject("result");
@@ -239,6 +267,15 @@ public final class AdbBridgeProvider extends ContentProvider {
             if (content == null || result.optBoolean("isError", false)) {
                 throw new IOException("tool returned an error or no image");
             }
+            StringBuilder info = new StringBuilder();
+            for (int i = 0; i < content.length(); ++i) {
+                JSONObject item = content.optJSONObject(i);
+                if (item != null && "text".equals(item.optString("type"))) {
+                    if (info.length() > 0) info.append('\n');
+                    info.append(item.optString("text"));
+                    if (info.length() > 8192) { info.setLength(8192); break; }
+                }
+            }
             for (int i = 0; i < content.length(); ++i) {
                 JSONObject item = content.optJSONObject(i);
                 if (item == null || !"image".equals(item.optString("type")) ||
@@ -246,12 +283,67 @@ public final class AdbBridgeProvider extends ContentProvider {
                 byte[] png = Base64.decode(item.getString("data"), Base64.DEFAULT);
                 if (png.length < 8 || (png[0] & 255) != 137 || png[1] != 80 ||
                         png[2] != 78 || png[3] != 71) throw new IOException("invalid PNG reply");
+                s.imageInfo = info.toString();
                 return png;
             }
             throw new IOException("reply has no PNG image");
         } catch (JSONException | IllegalArgumentException e) {
             throw new IOException("invalid MCP image reply", e);
         }
+    }
+
+    // Shell-only bounded staging for generated reference PNG/JPEG files.
+    // This only copies bytes into the app's private cache; the existing
+    // reference_add / texture_project policy still governs opening the image.
+    private File inbox() { return new File(getContext().getCacheDir(), "adb-reference-inbox"); }
+
+    private static boolean validImageName(String name) {
+        return name != null && name.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,63}\\.(png|jpg|jpeg)");
+    }
+
+    private ParcelFileDescriptor openImageUpload(String name) throws FileNotFoundException {
+        if (!validImageName(name)) throw new FileNotFoundException("invalid input image name");
+        if (uploading) throw new FileNotFoundException("another image upload is in progress");
+        File dir = inbox();
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new FileNotFoundException("cannot create inbox");
+        File[] files = dir.listFiles();
+        if (files == null) throw new FileNotFoundException("cannot list inbox");
+        int count = 0;
+        for (File f : files) if (validImageName(f.getName())) ++count;
+        File dest = new File(dir, name);
+        if (count >= MAX_UPLOADS || dest.exists()) throw new FileNotFoundException("inbox full or name exists");
+        final ParcelFileDescriptor[] pipe;
+        try { pipe = ParcelFileDescriptor.createReliablePipe(); }
+        catch (IOException e) { throw new FileNotFoundException(e.getMessage()); }
+        uploading = true;
+        Thread worker = new Thread(() -> {
+            File temp = null;
+            try {
+                temp = File.createTempFile("incoming-", ".part", dir);
+                try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(pipe[0]);
+                     FileOutputStream out = new FileOutputStream(temp)) {
+                    byte[] buf = new byte[16384];
+                    long total = 0;
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        total += n;
+                        if (total > MAX_UPLOAD) throw new IOException("image exceeds 32 MiB");
+                        out.write(buf, 0, n);
+                    }
+                    pipe[0].checkError();
+                    if (total == 0) throw new IOException("empty image");
+                }
+                if (dest.exists() || !temp.renameTo(dest)) throw new IOException("cannot commit upload");
+            } catch (IOException e) {
+                try { pipe[0].closeWithError(String.valueOf(e.getMessage())); } catch (IOException ignored) {}
+            } finally {
+                if (temp != null) temp.delete();
+                synchronized (AdbBridgeProvider.this) { uploading = false; }
+            }
+        }, "sf-adb-image-upload");
+        worker.setDaemon(true);
+        worker.start();
+        return pipe[1];
     }
 
     @Override public String getType(Uri uri) { return null; }
