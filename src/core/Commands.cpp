@@ -924,7 +924,10 @@ CommandRegistry::CommandRegistry() {
              st.invert = argBool(a, "invert", false) != (detail && detail->invert);
              st.curve = argBool(a, "curve", true);
              st.spacing = float(argNumber(a, "spacing", detail ? detail->spacing : -1.0));
-             st.seed = uint32_t(std::max(argNumber(a, "seed", 1.0), 0.0));
+             const double seed = argNumber(a, "seed", 1.0);
+             if (!std::isfinite(st.spacing) || !std::isfinite(seed) || seed < 0 || seed > 4294967295.0)
+                 return {false, "Invalid stroke spacing or seed"};
+             st.seed = uint32_t(seed);
              if (!symmetryArg(a, doc.mesh, st.symmetry, err)) return {false, err};
              if (const Part& part = doc.activePartInfo(); part.moved()) { // a moved linked copy (#94): into its space
                  const glm::mat4 inv = glm::inverse(part.transform);
