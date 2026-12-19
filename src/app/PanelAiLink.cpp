@@ -646,6 +646,135 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
         return content;
     }
 
+    if (name == "reference_compare" || name == "stroke_reference") {
+        const double index = argNumber(args, "index", 0);
+        if (!std::isfinite(index) || index < 0 || index >= double(doc_.references.size()) || std::floor(index) != index)
+            return fail("Reference index does not exist; add a scene reference first");
+        const ReferenceImage& ref = doc_.references[size_t(index)];
+        if (ref.mode != ReferenceMode::Scene || !ref.image || ref.image->empty() ||
+            ref.sceneHeight <= 0.0f || ref.stretch <= 0.0f)
+            return fail("Reference must be a loaded, calibrated scene plane");
+        const Mesh& mesh = doc_.mesh;
+        if (!mesh.triangleCount()) return fail("Active Part has no surface");
+        doc_.syncBvh();
+        const AABB bounds = mesh.bounds();
+        if (!bounds.valid()) return fail("Invalid active Part bounds");
+        const float diagonal = glm::length(bounds.extent());
+        if (!std::isfinite(diagonal) || diagonal <= 0.0f) return fail("Degenerate active Part");
+        glm::vec3 uAxis, vAxis, normal;
+        ref.axes(uAxis, vAxis, normal);
+        const glm::mat4 transform = doc_.activePartInfo().transform;
+        const glm::mat4 inverse = glm::inverse(transform);
+        glm::vec3 direction = glm::mat3(inverse) * -normal;
+        const float directionLength = glm::length(direction);
+        if (!std::isfinite(directionLength) || directionLength <= 1e-8f) return fail("Invalid Part transform");
+        direction /= directionLength;
+        auto worldAt = [&](float u, float v) {
+            if (ref.flipX) u = 1.0f - u;
+            if (ref.flipY) v = 1.0f - v;
+            return ref.origin + uAxis * ((u - 0.5f) * ref.sceneHeight * ref.aspect() * ref.stretch) +
+                   vAxis * ((v - 0.5f) * ref.sceneHeight);
+        };
+        auto rayAt = [&](float u, float v, RayHit& hit) {
+            const glm::vec3 p = glm::vec3(inverse * glm::vec4(worldAt(u, v), 1));
+            const glm::vec3 origin = p - direction * (glm::dot(p - bounds.center(), direction) + 2 * diagonal);
+            return doc_.bvh.raycast(mesh, origin, direction, hit);
+        };
+        if (name == "reference_compare") {
+            const Image& target = *ref.image;
+            if (!target.hasTransparency()) return fail("Silhouette comparison needs a transparent-background reference");
+            const double requested = argNumber(args, "size", 384);
+            if (!std::isfinite(requested) || requested < 128 || requested > 768)
+                return fail("size must be 128..768");
+            const int size = int(std::lround(requested));
+            const int w = std::max(1, target.width >= target.height ? size : int(std::lround(size * target.aspect())));
+            const int h = std::max(1, target.width >= target.height ? int(std::lround(size / target.aspect())) : size);
+            // Three panels: reference, current geometry without texture, silhouette error.
+            Image out;
+            out.width = 3 * w; out.height = h;
+            out.rgba.assign(size_t(out.width) * size_t(h) * 4, 255);
+            size_t intersection = 0, missing = 0, extra = 0, targetCount = 0;
+            const glm::vec3 light = glm::normalize(-direction + glm::vec3(0.3f, 0.6f, 0.2f));
+            for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
+                const float u = (float(x) + 0.5f) / float(w), v = (float(y) + 0.5f) / float(h);
+                const int ix = std::clamp(int(u * target.width), 0, target.width - 1);
+                const int iy = std::clamp(int(v * target.height), 0, target.height - 1);
+                const uint8_t* src = &target.rgba[(size_t(iy) * size_t(target.width) + size_t(ix)) * 4];
+                const bool expected = src[3] >= 128;
+                RayHit hit;
+                const bool actual = rayAt(u, v, hit);
+                targetCount += expected;
+                intersection += expected && actual;
+                missing += expected && !actual;
+                extra += actual && !expected;
+                uint8_t* left = &out.rgba[(size_t(y) * size_t(out.width) + size_t(x)) * 4];
+                uint8_t* middle = left + size_t(w) * 4;
+                uint8_t* right = middle + size_t(w) * 4;
+                for (int c = 0; c < 3; ++c) left[c] = uint8_t((unsigned(src[c]) * src[3] + 235u * (255u-src[3])) / 255u);
+                const uint8_t gray = actual ? uint8_t(70 + 150 * std::clamp(glm::dot(hit.normal, light), 0.0f, 1.0f)) : 235;
+                middle[0] = middle[1] = middle[2] = gray;
+                if (expected && actual) { right[0]=50; right[1]=160; right[2]=95; }
+                else if (expected) { right[0]=220; right[1]=60; right[2]=60; }
+                else if (actual) { right[0]=60; right[1]=110; right[2]=225; }
+                else right[0]=right[1]=right[2]=235;
+            }
+            if (!targetCount) return fail("Reference alpha mask is empty");
+            const size_t united = intersection + missing + extra;
+            const double iou = united ? double(intersection) / double(united) : 0.0;
+            if (!image(out)) return fail("Cannot encode comparison");
+            text("Reference / current active geometry / error (green overlap, red missing, blue extra). Silhouette IoU " +
+                 std::to_string(iou) + ", missing pixels " + std::to_string(missing) + ", extra pixels " +
+                 std::to_string(extra) + ". Only this calibrated view; not a measure of anatomical or texture similarity.");
+            return content;
+        }
+        // Real brush stroke in the fixed reference plane. A Move path can end
+        // outside the silhouette; all other paths can require surface samples.
+        const std::string brush = argString(args, "brush");
+        const bool strict = argBool(args, "strict", true);
+        const double radius = argNumber(args, "radius", 0.04);
+        if (!std::isfinite(radius) || radius < 0.001 || radius > 0.5)
+            return fail("radius must be 0.001..0.5 of reference height");
+        std::stringstream input(argString(args, "points"));
+        std::string token, points;
+        int samples = 0, misses = 0;
+        while (input >> token) {
+            float u = 0, v = 0; char trailing = 0;
+            if (++samples > 2000 || std::sscanf(token.c_str(), "%f,%f%c", &u, &v, &trailing) != 2 ||
+                !std::isfinite(u) || !std::isfinite(v) || u < 0 || u > 1 || v < 0 || v > 1)
+                return fail("Expected 1..2000 normalized u,v samples");
+            RayHit hit;
+            if (!rayAt(u, v, hit)) {
+                ++misses;
+                if (samples == 1 || strict) return fail("Stroke sample misses the active surface; no edit applied");
+            }
+            const glm::vec3 p = worldAt(u, v);
+            char buf[128];
+            std::snprintf(buf, sizeof buf, "%s%.9g,%.9g,%.9g", points.empty() ? "" : " ",
+                          double(p.x), double(p.y), double(p.z));
+            points += buf;
+        }
+        if (!samples) return fail("No stroke samples");
+        if (argBool(args, "dry_run", false)) {
+            text("Stroke preview: " + std::to_string(samples - misses) + "/" + std::to_string(samples) +
+                 " supplied samples hit. No mesh changes. Interpolated dabs can differ.");
+            return content;
+        }
+        char view[96];
+        std::snprintf(view, sizeof view, "%.9g,%.9g,%.9g", double(-normal.x), double(-normal.y), double(-normal.z));
+        Args a{{"points", points}, {"view", std::string(view)}, {"radius", radius * ref.sceneHeight}};
+        for (const char* key : {"brush", "strength", "pressure", "pressure_end", "taper", "surface_distance", "visible_only",
+                                "contact_facing", "facing_angle", "alpha_angle", "curve", "spacing", "seed", "invert", "symmetry"})
+            if (const auto it = args.find(key); it != args.end()) a[key] = it->second;
+        const uint32_t part = activePartInfoId();
+        const size_t before = doc_.undo.undoCount();
+        const uint64_t revision = doc_.undo.revision();
+        runCommand("stroke", a);
+        labelAiUndo(part, before, revision);
+        ok = lastCommandOk_;
+        text(status_);
+        return content;
+    }
+
     if (name == "texture_reference_image") {
         const Mesh& mesh = doc_.mesh;
         if (!mesh.triangleCount()) return fail("The active Part has no surface");
