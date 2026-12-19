@@ -7,7 +7,7 @@ permissions:
   contents: read
 concurrency:
   group: android-mcp-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   native-tests:
     runs-on: ubuntu-24.04
@@ -19,7 +19,7 @@ jobs:
           sudo ./packaging/linux/install-build-deps.sh
           sudo ./packaging/linux/apt-retry.sh install -y -qq --no-install-recommends ninja-build
       - name: Configure core regression tests
-        run: cmake -S . -B build-mcp-tests -G Ninja -DCMAKE_BUILD_TYPE=Release -DSCULPTFORGE_BUILD_APP=OFF -DSCULPTFORGE_BUILD_TESTS=ON -DSCULPTFORGE_USE_SYSTEM_SDL=OFF
+        run: cmake -S . -B build-mcp-tests -G Ninja -DCMAKE_BUILD_TYPE=Release -DSCULPTFORGE_BUILD_APP=ON -DSCULPTFORGE_BUILD_TESTS=ON -DSCULPTFORGE_USE_SYSTEM_SDL=OFF
       - name: Compile native tests
         run: cmake --build build-mcp-tests --target sculptforge_tests --parallel 4
       - name: Run targeted tests
@@ -36,7 +36,9 @@ jobs:
           echo "JAVA_HOME=${JAVA_HOME_17_X64}" >> "$GITHUB_ENV"
       - name: Build ARM64 member test APK with explicit ADB bridge
         shell: bash
-        run: scripts/android-build.sh --members --adb-bridge --abi arm64-v8a --out build-android/mcp | tee apk-path.txt
+        run: |
+          set -o pipefail
+          scripts/android-build.sh --members --adb-bridge --abi arm64-v8a --out build-android/mcp | tee apk-path.txt
       - name: Verify APK manifest and signature
         shell: bash
         run: |
