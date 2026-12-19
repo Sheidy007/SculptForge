@@ -162,6 +162,8 @@ TEST(ai_link_policy) {
     // Outside it (or escaping it with ..): asks, reading or writing.
     CHECK(verdict("export_glb", {{"path", elsewhere + "/x.glb"}}) == AiVerdict::Confirm);
     CHECK(verdict("open", {{"path", elsewhere + "/x.obj"}}) == AiVerdict::Confirm);
+    CHECK(verdict("reference_pair", {{"front", project + "/front.png"}, {"side", elsewhere + "/side.png"}}) == AiVerdict::Confirm);
+    CHECK(verdict("reference_pair", {{"front", project + "/front.png"}, {"side", project + "/side.png"}}) == AiVerdict::Allow);
     CHECK(verdict("open", {{"path", project + "/../sf_ai_link_elsewhere/x.obj"}}) == AiVerdict::Confirm);
     // A picked file (or folder) is the user's choice.
     p.addPicked(elsewhere + "/x.obj");
