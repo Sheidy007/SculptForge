@@ -214,6 +214,10 @@ int strokePath(Document& doc, const BrushRecipe* recipe, BrushType type, const P
             DabParams p = base;
             if (stroke.pressureEnd >= 0.0f && samples.size() > 1)
                 p.pressure = std::clamp(glm::mix(stroke.pressure, stroke.pressureEnd, float(index) / float(samples.size() - 1)), 0.0f, 1.0f);
+            if (stroke.taper < 1.0f && samples.size() > 1) {
+                const float t = float(index) / float(samples.size() - 1);
+                p.radius = radius * glm::mix(stroke.taper, 1.0f, std::sin(3.14159265f * t));
+            }
             p.center = hit.position;
             if (stroke.contactFacing && glm::length(hit.normal) > 0.0f) p.pickNormal = glm::normalize(hit.normal); // (as the app's pick)
             p.strokeDelta = haveLast ? hit.position - last : glm::vec3(0.0f);
