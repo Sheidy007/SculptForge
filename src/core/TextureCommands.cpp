@@ -8,6 +8,7 @@
 #include "core/Texture.h"
 #include "core/TextureTransfer.h"
 #include "core/TextureProjection.h"
+#include "core/Reference.h"
 #include "core/Undo.h"
 
 #include <algorithm>
@@ -120,6 +121,7 @@ CommandResult projectTexture(Document& doc, const Args& a) {
 
     // Bound both the compressed input and the decoded pixels before allocating.
     const std::string filename = argString(a, "path");
+    if (!isLocalReferencePath(filename)) return {false, "Projection image must be a local file"};
     std::ifstream file(std::filesystem::path(std::u8string(filename.begin(), filename.end())), std::ios::binary | std::ios::ate);
     if (!file) return {false, "Cannot open projection image"};
     const auto end = file.tellg();
