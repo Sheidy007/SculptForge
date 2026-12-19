@@ -146,7 +146,7 @@ AiDecision AiLinkPolicy::classify(const Command* cmd, const std::string& name, c
         return confirmBecause("Deletes a file from your library");
 
     for (const auto& [key, value] : args) {
-        if (!isPathParam(key)) continue;
+        if (!isPathParam(key) && !(name == "reference_pair" && (key == "front" || key == "side"))) continue;
         const bool writer = writes(name) && key != "compare" && key != "logo"; // a writer's other files it only reads
         const std::string* s = std::get_if<std::string>(&value);
         if (!s || s->empty()) continue;
