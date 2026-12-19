@@ -706,7 +706,8 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
         const CanvasRect c = canvasRect();
         if (c.w < 2.0f || c.h < 2.0f) return fail("The viewport is too small");
         std::string worldPoints;
-        int hits = 0, misses = 0;
+        int hits = 0, misses = 0, samples = 0;
+        const bool strict = argBool(args, "strict", false);
         float radius = 0.0f;
         const float radiusFrac = std::clamp(float(argNumber(args, "radius", 0.04)), 0.002f, 0.5f);
         // A detail preset without a radius keeps its own size on the model (core/DetailPass.h), not 4% of the view.
@@ -715,13 +716,17 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
         std::string token;
         while (in >> token) {
             float u = 0, v = 0;
-            if (std::sscanf(token.c_str(), "%f,%f", &u, &v) != 2 || !std::isfinite(u) || !std::isfinite(v))
+            if (++samples > 2000) return fail("at most 2000 points");
+            char trailing = 0;
+            if (std::sscanf(token.c_str(), "%f,%f%c", &u, &v, &trailing) != 2 ||
+                !std::isfinite(u) || !std::isfinite(v) || u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f)
                 return fail("points must be \"u,v u,v ...\" in 0..1 (bad: " + token + ")");
             glm::vec3 origin, dir;
             partCamera().screenRay(u * c.w, v * c.h, c.w, c.h, origin, dir); // (the active Part's space, #94)
             RayHit hit;
             if (!doc_.bvh.raycast(doc_.mesh, origin, dir, hit)) {
                 ++misses;
+                if (strict) return fail("Stroke crosses empty space; no stroke applied. Inspect the view and split the path.");
                 continue;
             }
             hit.position = glm::vec3(doc_.activePartInfo().transform * glm::vec4(hit.position, 1.0f)); // stroke takes scene points
