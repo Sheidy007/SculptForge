@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 
 namespace sf {
 
@@ -71,6 +73,157 @@ int layerArg(const PaintTexture& t, const Args& a, std::string& error) {
 
 const char* kNoUvs = "The Part has no UVs: run Auto UV first (Tool > Texture Image > Auto UV, or uv_auto)";
 const char* kNoTexture = "The Part has no texture: create one first (Tool > Texture Image > New, or texture_create)";
+
+// Project a flat reference onto the visible surface, then bake its colour and
+// coverage into a new UV layer. Unlike image_project this changes no geometry.
+// Source coordinates are top-down; UV texture rows are bottom-up.
+glm::vec4 projectionSample(const Image& image, float u, float v) {
+    const float fx = u * float(image.width - 1), fy = v * float(image.height - 1);
+    const int x0 = int(fx), y0 = int(fy);
+    const int x1 = std::min(x0 + 1, image.width - 1), y1 = std::min(y0 + 1, image.height - 1);
+    auto at = [&](int x, int y) {
+        const uint8_t* p = &image.rgba[(size_t(y) * size_t(image.width) + size_t(x)) * 4];
+        const float alpha = float(p[3]) / 255.0f;
+        return glm::vec4(float(p[0]) * alpha, float(p[1]) * alpha, float(p[2]) * alpha, float(p[3]));
+    };
+    glm::vec4 c = glm::mix(glm::mix(at(x0, y0), at(x1, y0), fx - float(x0)),
+                           glm::mix(at(x0, y1), at(x1, y1), fx - float(x0)), fy - float(y0));
+    if (c.a > 0.0f) { c.r *= 255.0f / c.a; c.g *= 255.0f / c.a; c.b *= 255.0f / c.a; }
+    return c;
+}
+
+CommandResult projectTexture(Document& doc, const Args& a) {
+    Mesh& m = doc.mesh;
+    if (!m.hasUvs() || !m.triangleCount()) return {false, kNoUvs};
+    const bool existing = hasTexture(m);
+    const int size = parseTextureSize(argString(a, "size", "1024"));
+    if (!existing && (!size || size > 4096)) return {false, "Projection size must be 1k, 2k or 4k"};
+    const int w = existing ? m.texture->width : size, h = existing ? m.texture->height : size;
+#ifdef __ANDROID__
+    constexpr int maxSide = 2048; // bounded synchronous work and memory on a phone
+#else
+    constexpr int maxSide = 4096;
+#endif
+    if (w > maxSide || h > maxSide)
+        return {false, "Texture is too large for this projection; use a smaller texture"};
+    if (const std::string why = textureSizeProblem(std::max(w, h), existing ? int(m.texture->layers.size()) + 1 : 1);
+        !why.empty()) return {false, why};
+
+    const std::string view = argString(a, "view", "front");
+    glm::vec3 eye(0, 0, 1), up(0, 1, 0);
+    if (view == "back") eye = glm::vec3(0, 0, -1);
+    else if (view == "right") eye = glm::vec3(1, 0, 0);
+    else if (view == "left") eye = glm::vec3(-1, 0, 0);
+    else if (view == "top") { eye = glm::vec3(0, 1, 0); up = glm::vec3(0, 0, -1); }
+    else if (view == "bottom") { eye = glm::vec3(0, -1, 0); up = glm::vec3(0, 0, 1); }
+    else if (view != "front") return {false, "Use front, back, left, right, top or bottom"};
+    const glm::vec3 right = glm::cross(up, eye);
+    const double margin = argNumber(a, "margin", 0.0), opacity = argNumber(a, "opacity", 1.0);
+    const double feather = argNumber(a, "feather", 0.2);
+    if (!std::isfinite(margin) || margin < 0.0 || margin > 0.5 ||
+        !std::isfinite(opacity) || opacity <= 0.0 || opacity > 1.0 ||
+        !std::isfinite(feather) || feather < 0.0 || feather > 1.0)
+        return {false, "margin 0..0.5, opacity >0..1, feather 0..1 required"};
+
+    // Bound both the compressed input and the decoded pixels before allocating.
+    const std::string filename = argString(a, "path");
+    std::ifstream file(std::filesystem::path(std::u8string(filename.begin(), filename.end())), std::ios::binary | std::ios::ate);
+    if (!file) return {false, "Cannot open projection image"};
+    const auto end = file.tellg();
+    if (end <= 0 || end > std::streamoff(64 * 1024 * 1024)) return {false, "Projection image exceeds 64 MiB"};
+    std::vector<unsigned char> bytes(static_cast<size_t>(end));
+    file.seekg(0);
+    if (!file.read(reinterpret_cast<char*>(bytes.data()), std::streamsize(bytes.size())))
+        return {false, "Cannot read projection image"};
+    int iw = 0, ih = 0;
+    if (!Image::dimensions(bytes.data(), bytes.size(), iw, ih) || iw <= 0 || ih <= 0 || iw > 4096 || ih > 4096)
+        return {false, "Use an image up to 4096 x 4096 pixels"};
+    Image image;
+    std::string err;
+    if (!Image::decode(bytes.data(), bytes.size(), image, err)) return {false, err};
+    std::vector<unsigned char>().swap(bytes);
+
+    const AABB bounds = m.bounds();
+    if (!bounds.valid()) return {false, "No valid mesh bounds"};
+    const glm::vec3 extent = bounds.extent(), center = bounds.center();
+    const float diag = glm::length(extent);
+    const float across = glm::dot(extent, glm::abs(right)), vertical = glm::dot(extent, glm::abs(up));
+    if (!std::isfinite(diag) || diag <= 0.0f || across <= 0.0f || vertical <= 0.0f)
+        return {false, "Degenerate projection bounds"};
+    const float frameH = std::max(vertical, across / image.aspect()) * float(1.0 + 2.0 * margin);
+    const float frameW = frameH * image.aspect();
+    if (!std::isfinite(frameW) || !std::isfinite(frameH) || frameW <= 0.0f || frameH <= 0.0f)
+        return {false, "Invalid projection frame"};
+    const float rayDistance = diag * 1.5f, eps = std::max(diag * 1e-5f, 1e-8f);
+
+    // Use a temporary UV coverage map and layer. The document is unchanged if
+    // no texels are visible, the image is transparent or validation fails.
+    PaintTexture coverage;
+    coverage.width = w;
+    coverage.height = h;
+    std::vector<uint8_t> pixels(size_t(w) * size_t(h) * 4, 0);
+    size_t painted = 0;
+    uint32_t previous = UINT32_MAX;
+    glm::vec3 p0(0), p1(0), p2(0), masks(0);
+    float faceWeight = 0.0f;
+    bakeTexels(m, coverage, [&](uint32_t tri, float b0, float b1, float b2, int x, int y) {
+        if (previous != tri) {
+            previous = tri;
+            const glm::uvec3& t = m.triangles[tri];
+            p0 = m.positions[t.x]; p1 = m.positions[t.y]; p2 = m.positions[t.z];
+            masks = glm::vec3(m.maskAt(t.x), m.maskAt(t.y), m.maskAt(t.z));
+            const glm::vec3 n = glm::cross(p1 - p0, p2 - p0);
+            const float length = glm::length(n);
+            const float facing = length > 0.0f ? glm::dot(n, eye) / length : 0.0f;
+            faceWeight = facing <= 0.001f ? 0.0f : feather > 0.0
+                ? std::clamp(facing / float(feather), 0.0f, 1.0f) : 1.0f;
+        }
+        const float weight = faceWeight * float(opacity) *
+            std::clamp(1.0f - glm::dot(masks, glm::vec3(b0, b1, b2)), 0.0f, 1.0f);
+        if (weight <= 0.0f) return;
+        const glm::vec3 p = p0 * b0 + p1 * b1 + p2 * b2;
+        const glm::vec3 q = p - center;
+        const float u = 0.5f + glm::dot(q, right) / frameW;
+        const float v = 0.5f - glm::dot(q, up) / frameH;
+        if (!(u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f)) return;
+        const glm::vec4 c = projectionSample(image, u, v);
+        const int alpha = int(std::lround(std::clamp(c.a * weight, 0.0f, 255.0f)));
+        if (!alpha) return;
+        // A forward-facing triangle may still be behind another one. Compare
+        // the first orthographic BVH hit to the texel's actual surface point.
+        RayHit hit;
+        if (!doc.bvh.raycast(m, p + eye * rayDistance, -eye, hit) ||
+            std::abs(hit.t - rayDistance) > eps) return;
+        uint8_t* dst = &pixels[(size_t(y) * size_t(w) + size_t(x)) * 4];
+        for (int ch = 0; ch < 3; ++ch) dst[ch] = uint8_t(std::lround(std::clamp(c[ch], 0.0f, 255.0f)));
+        dst[3] = uint8_t(alpha);
+        ++painted;
+    });
+    if (!painted) return {false, "No visible unmasked texels received colour; check view, UVs and image alpha"};
+
+    UndoRecord undo = captureTexture(m, "Project Reference Texture");
+    try {
+        if (!existing) m.texture = makeTexture(w, h);
+        PaintTexture& tex = *m.texture;
+        const int layer = addTextureLayer(tex, argString(a, "layer", "Projection " + view));
+        tex.layers[size_t(layer)].rgba = std::move(pixels);
+        compositeTextureAll(tex);
+        m.paintToTexture = true;
+        m.facesDirty = true;
+        finishTextureUndo(undo, m);
+        doc.undo.push(std::move(undo));
+    } catch (...) {
+        // CommandRegistry catches allocation/IO failures. Keep the pre-edit
+        // texture if the commit was not finished.
+        if (undo.texture) {
+            m.texture = undo.texture->texture;
+            m.paintToTexture = undo.texture->paintToTexture;
+        }
+        throw;
+    }
+    return {true, "Projected " + std::to_string(painted) + " UV texels from " + view + " into a new layer"};
+}
+
 
 } // namespace
 
@@ -347,6 +500,20 @@ void registerTextureCommands(CommandRegistry& reg) {
                  doc.modified = true;
                  return {true, "Texture copied into the vertex paint of " + std::to_string(m.vertexCount()) + " vertices"};
              }});
+
+    reg.add({"texture_project",
+             "Orthographically project an image onto the visible surfaces of the active Part and bake Base Color "
+             "into a new editable UV texture layer. Respects alpha, sculpt mask, backfaces and self-occlusion. "
+             "Does not deform the mesh. Requires non-overlapping UVs (uv_auto). The source should be a tightly "
+             "framed flat render matching the selected local-space view; other Parts do not occlude.",
+             {{"path", T::String, "Reference image path (up to 4096 x 4096).", true},
+              {"view", T::String, "front (+Z), back (-Z), right (+X), left (-X), top (+Y), bottom (-Y). Default front.", false},
+              {"size", T::String, "New texture only: 1k (default), 2k, 4k (desktop only).", false},
+              {"layer", T::String, "New layer name. Default Projection <view>.", false},
+              {"margin", T::Number, "Reference frame padding per side relative to fitted bounds, 0..0.5. Default 0.", false},
+              {"opacity", T::Number, "Source coverage multiplier >0..1. Default 1.", false},
+              {"feather", T::Number, "Fade at grazing angles over normal cosine 0..1. Default 0.2; 0 disables fade.", false}},
+             projectTexture});
 
     reg.add({"texture_export",
              "Save the active Part's texture (all visible layers composited) as a PNG image.",
