@@ -755,6 +755,7 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
         std::string worldPoints;
         int hits = 0, misses = 0, samples = 0;
         const bool strict = argBool(args, "strict", false);
+        doc_.syncBvh();
         float radius = 0.0f;
         const float radiusFrac = std::clamp(float(argNumber(args, "radius", 0.04)), 0.002f, 0.5f);
         // A detail preset without a radius keeps its own size on the model (core/DetailPass.h), not 4% of the view.
@@ -794,6 +795,9 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
         if (args.contains("strength") || !presetSize) a["strength"] = argNumber(args, "strength", 0.5);
         if (args.contains("brush")) a["brush"] = argString(args, "brush");
         if (args.contains("symmetry")) a["symmetry"] = argString(args, "symmetry");
+        for (const char* key : {"pressure", "pressure_end", "taper", "surface_distance", "visible_only",
+                                "contact_facing", "facing_angle", "alpha_angle", "curve", "spacing", "seed"})
+            if (const auto it = args.find(key); it != args.end()) a[key] = it->second;
         const uint32_t part = activePartInfoId();
         const size_t before = doc_.undo.undoCount();
         const uint64_t revision = doc_.undo.revision();
