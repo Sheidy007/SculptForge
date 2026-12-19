@@ -171,6 +171,30 @@ TEST(reference_commands_and_caps) {
     std::filesystem::remove(big);
 }
 
+TEST(reference_agent_calibration_and_brush_controls) {
+    Document doc = makeDoc(makeIcosphere(3));
+    CommandRegistry reg;
+    CHECK(reg.execute(doc, "reference_list").message == "No reference images");
+    const std::string path = writeImage("sf_ref_agent.png", 128, 128);
+    CHECK(reg.execute(doc, "reference_add", {{"path", path}, {"mode", std::string("scene")},
+                                           {"plane", std::string("front")}, {"scene_height", 2.5}}).ok);
+    CHECK(reg.execute(doc, "reference_list").message.find("front") != std::string::npos);
+    const auto before = doc.mesh.positions;
+    const auto revision = doc.undo.revision();
+    Args a{{"points", std::string("-0.3,0,1 0.3,0,1")}, {"brush", std::string("Standard")},
+           {"radius", 0.15}, {"strength", 0.3}, {"pressure", 0.25}, {"pressure_end", 0.8},
+           {"taper", 0.3}, {"surface_distance", true}, {"visible_only", true}};
+    CHECK(reg.execute(doc, "stroke", a).ok);
+    CHECK(doc.mesh.positions != before);
+    CHECK(doc.undo.revision() != revision);
+    CHECK(doc.undo.undo(doc.mesh, doc.bvh));
+    CHECK(doc.mesh.positions == before);
+    a["taper"] = 0.0;
+    CHECK(!reg.execute(doc, "stroke", a).ok);
+    CHECK(doc.mesh.positions == before);
+    std::filesystem::remove(path);
+}
+
 TEST(reference_project_round_trip) {
     Document doc = makeDoc(makeIcosphere(2));
     CommandRegistry reg;
