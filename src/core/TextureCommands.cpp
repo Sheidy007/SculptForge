@@ -201,8 +201,11 @@ CommandResult projectTexture(Document& doc, const Args& a) {
     });
     if (!painted) return {false, "No visible unmasked texels received colour; check view, UVs and image alpha"};
 
-    UndoRecord undo = captureTexture(m, "Project Reference Texture");
+    const auto originalTexture = m.texture;
+    const bool originalTarget = m.paintToTexture;
+    const bool originalDirty = m.facesDirty;
     try {
+        UndoRecord undo = captureTexture(m, "Project Reference Texture");
         if (!existing) m.texture = makeTexture(w, h);
         PaintTexture& tex = *m.texture;
         const int layer = addTextureLayer(tex, argString(a, "layer", "Projection " + view));
@@ -215,10 +218,9 @@ CommandResult projectTexture(Document& doc, const Args& a) {
     } catch (...) {
         // CommandRegistry catches allocation/IO failures. Keep the pre-edit
         // texture if the commit was not finished.
-        if (undo.texture) {
-            m.texture = undo.texture->texture;
-            m.paintToTexture = undo.texture->paintToTexture;
-        }
+        m.texture = originalTexture;
+        m.paintToTexture = originalTarget;
+        m.facesDirty = originalDirty;
         throw;
     }
     return {true, "Projected " + std::to_string(painted) + " UV texels from " + view + " into a new layer"};
