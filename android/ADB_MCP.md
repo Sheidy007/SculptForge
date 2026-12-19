@@ -55,6 +55,21 @@ The PNG can be returned by the phone MCP's file reader (for example adb_pull if 
 - `content call --uri "$URI" --method close` closes the transport. Use the app's Disconnect control or disable AI Live to revoke pairing and any session grants. The normal pairing and reconnect rules are still used.
 - `scripts/sf-adb-live.sh` is a convenience wrapper for these commands. It runs on Android under shell, not as the app or root.
 
+## Reference-guided native sculpting
+
+Stage a generated PNG from the phone into the private app cache (not an arbitrary destination):
+
+```sh
+content write --uri "$URI/input/lion-front.png" < /data/local/tmp/lion-front.png
+content call --uri "$URI" --method image_path --arg lion-front.png
+```
+
+Wait for status=ready. The returned detail is the exact local path. Use it as `reference_add.path` (normal file approval still applies), with mode=scene, plane=front, a fixed scene_height and origin. Use an aligned profile PNG with plane=side and the same physical height. Embed the references in the project before clearing the staging inbox. `clear_images` clears only the bridge's staged images. Uploads are limited to eight images, 32 MiB each. Never use the staging transport for executable scripts.
+
+For a sculpt from an AI-generated concept, first construct major volumes using native Move, Clay and Inflate; add the eyelids, nostrils, mouth and fur as actual geometry using sculpt layers and further brush strokes. Do not use a flat textured relief as a substitute. `reference_list` reports calibration; `reference_compare` returns reference / untextured geometry / silhouette error. After reading /image, call `content call --uri "$URI" --method last_image_info` to get numerical comparison results. The metric is overlap within the frame, not anatomical similarity. Keep the frame fixed and inspect additional views; never claim a 1:1 result based on IoU alone.
+
+`stroke_reference` uses fixed original-image coordinates (0..1, top left), `index` selects the plane, and radius is a fraction of the plane's calibrated height. `dry_run:true` checks the supplied points without changing geometry; this does not guarantee every interpolated dab hits. `strict:false` allows an anchored Move stroke to extend beyond the silhouette. Native pressure ramp, taper, alpha rotation, surface distance, visible-only and contact-facing options are available; each actual stroke is undoable. Prefer short feature-specific paths and compare after each group.
+
 ## Agent modeling workflow
 
 Blender-style iteration works by calling geometry operations, reading measurements and reviewing images rather than tapping UI buttons. Discover names and required parameters through tools/list; the active build's registry is authoritative. The following commands already exist unless noted:
