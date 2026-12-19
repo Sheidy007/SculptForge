@@ -773,6 +773,7 @@ Json mcpLiveTools() {
          {"radius", schemaProp("number", "Brush radius as a fraction of the viewport's height (default 0.04; a detail "
                                          "preset's own size on the model).")},
          {"strength", schemaProp("number", "0-1 (default 0.5; a detail preset's own).")},
+         {"strict", schemaProp("boolean", "Reject the entire stroke if any sample misses the surface (recommended for AI; default false).")},
          {"invert", schemaProp("boolean", "Carve instead of build (like holding Alt).")},
          {"symmetry", schemaProp("string", "Mirror across these world planes, e.g. \"x\" (default none).")}}));
     // A window command (the app registers it; the headless registry has none): listed here too so the list a client reads
