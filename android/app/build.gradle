@@ -26,6 +26,8 @@ android {
     compileSdk Math.max(35, sfTargetSdk)
     defaultConfig {
         applicationId 'org.sculptforge.app'
+        // Only explicitly requested sideload builds enable the ADB transport.
+        manifestPlaceholders = [sfAdbBridgeEnabled: project.hasProperty('sfAdbBridge') ? 'true' : 'false']
         minSdk 28 // Android 9: bionic's posix_spawn; every tablet of the floor tier (3-4 years old) is newer
         targetSdk sfTargetSdk
         versionCode sfVersionCode
