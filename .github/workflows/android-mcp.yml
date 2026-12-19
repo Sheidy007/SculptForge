@@ -1,9 +1,29 @@
-name: Android MCP (manual)
+name: Android MCP
 on:
   workflow_dispatch:
+  push:
+    branches: [android-mcp-bridge]
 permissions:
   contents: read
+concurrency:
+  group: android-mcp-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
+  native-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Install native build dependencies
+        run: |
+          sudo ./packaging/linux/install-build-deps.sh
+          sudo ./packaging/linux/apt-retry.sh install -y -qq --no-install-recommends ninja-build
+      - name: Configure core regression tests
+        run: cmake -S . -B build-mcp-tests -G Ninja -DCMAKE_BUILD_TYPE=Release -DSCULPTFORGE_BUILD_APP=OFF -DSCULPTFORGE_BUILD_TESTS=ON -DSCULPTFORGE_USE_SYSTEM_SDL=OFF
+      - name: Compile native tests
+        run: cmake --build build-mcp-tests --target sculptforge_tests --parallel 4
+      - name: Run targeted tests
+        run: build-mcp-tests/sculptforge_tests texture_project_reference reference_agent_calibration_and_brush_controls ai_link_policy
   apk:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
