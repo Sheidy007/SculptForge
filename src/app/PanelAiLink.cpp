@@ -26,6 +26,7 @@
 #include "cli/McpTools.h"
 #include "core/AuditLog.h"
 #include "core/DetailPass.h"
+#include "core/TextureProjection.h"
 #include "core/ManagedPolicy.h"
 #include "link/AiLink.h"
 #include "link/AiLinkSession.h"
@@ -642,6 +643,52 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
         Image img;
         if (!aiRenderView(cam, w, h, img, err) || !image(img)) return fail("Can't render the view: " + err);
         text(viewText() + " (" + std::to_string(w) + "x" + std::to_string(h) + ")");
+        return content;
+    }
+
+    if (name == "texture_reference_image") {
+        const Mesh& mesh = doc_.mesh;
+        if (!mesh.triangleCount()) return fail("The active Part has no surface");
+        const std::string view = argString(args, "view", "front"), mode = argString(args, "mode", "clay");
+        const double requested = argNumber(args, "size", 512.0), aspect = argNumber(args, "aspect", 1.0),
+                     margin = argNumber(args, "margin", 0.0);
+        if (!std::isfinite(requested) || requested < 128 || requested > 1024 ||
+            !std::isfinite(aspect) || aspect < 0.25 || aspect > 4.0)
+            return fail("size 128..1024 and aspect 0.25..4 required");
+        if (mode != "clay" && mode != "silhouette" && mode != "normal")
+            return fail("mode must be clay, silhouette or normal");
+        const int size = int(std::lround(requested));
+        const int w = aspect >= 1 ? size : int(std::lround(size * aspect));
+        const int h = aspect >= 1 ? int(std::lround(size / aspect)) : size;
+        TextureProjectionFrame frame;
+        if (!textureProjectionFrame(mesh, view, float(w) / float(h), margin, frame, err)) return fail(err);
+        Image img;
+        img.width = w; img.height = h;
+        img.rgba.assign(size_t(w) * size_t(h) * 4, 0);
+        const auto channel = [](float v) { return uint8_t(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)); };
+        // Same frame as texture_project; no cast shadows, UI or other Parts.
+        const glm::vec3 light = glm::normalize(frame.eye + frame.up * 0.6f - frame.right * 0.4f);
+        for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
+            RayHit hit;
+            const float u = (float(x) + 0.5f) / float(w), v = (float(y) + 0.5f) / float(h);
+            if (!doc_.bvh.raycast(mesh, frame.rayOrigin(u, v), -frame.eye, hit) ||
+                glm::dot(hit.normal, frame.eye) <= 0.001f) continue;
+            uint8_t* px = &img.rgba[(size_t(y) * size_t(w) + size_t(x)) * 4];
+            if (mode == "normal") {
+                px[0] = channel(0.5f + 0.5f * glm::dot(hit.normal, frame.right));
+                px[1] = channel(0.5f + 0.5f * glm::dot(hit.normal, frame.up));
+                px[2] = channel(0.5f + 0.5f * glm::dot(hit.normal, frame.eye));
+            } else {
+                const float gray = mode == "silhouette" ? 0.7f :
+                    0.32f + 0.58f * std::max(0.0f, glm::dot(hit.normal, light));
+                px[0] = px[1] = px[2] = channel(gray);
+            }
+            px[3] = 255;
+        }
+        if (!image(img)) return fail("Cannot encode texture reference PNG");
+        text("Active Part orthographic texture reference, " + view + ", " + std::to_string(w) + "x" +
+             std::to_string(h) + ", margin " + std::to_string(margin) +
+             ". Keep the same framing, aspect and view for texture_project.");
         return content;
     }
 
