@@ -193,6 +193,8 @@ public final class AdbBridgeProvider extends ContentProvider {
         if (s == null || s.closed) return result("error", "open a session first");
         if ("last_image_info".equals(method)) return result("ok", s.imageInfo);
         if ("send".equals(method) || "exchange".equals(method)) {
+            if ("exchange".equals(method) && (s.reading.get() || s.currentReply != null || !s.replies.isEmpty()))
+                return result("busy", "consume outstanding reply first; request not accepted");
             if (arg == null || arg.length() > ((MAX_REQUEST + 2) / 3) * 4)
                 return result("error", "request missing or too large");
             final byte[] request;
