@@ -6,7 +6,7 @@
 # then the Gradle project around it.
 #
 #   scripts/android-build.sh [--abi arm64-v8a] [--abi x86_64] [--debug] [--unsigned] [--out DIR]
-#                            [--store] [--play] [--members] [--deps DIR]
+#                            [--store] [--play] [--members] [--adb-bridge] [--deps DIR]
 #
 # The APK is signed with this machine's debug key (a tester build that installs as it is), or with --unsigned left
 # for scripts/android-sign.sh.
@@ -30,7 +30,7 @@ if grep -q 'android:allowBackup="true"\|fullBackupContent\|dataExtractionRules' 
 fi
 cd "$(dirname "$0")/.."
 
-abis=() type=release out=build-android unsigned= store= play= members= deps=
+abis=() type=release out=build-android unsigned= store= play= members= deps= adb_bridge=
 while [ $# -gt 0 ]; do
   case $1 in
     --abi) abis+=("$2"); shift ;;
@@ -40,12 +40,18 @@ while [ $# -gt 0 ]; do
     --store) store=1; unsigned=-PsfUnsigned=1 ;;
     --play) store=1; play=1; unsigned=-PsfUnsigned=1 ;;
     --members) members=1 ;;
+    --adb-bridge) adb_bridge=1 ;;
     --deps) deps=$(cd "$2" && pwd); shift ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
   shift
 done
 [ ${#abis[@]} -gt 0 ] || abis=(arm64-v8a)
+bridge_gradle=()
+if [ -n "$adb_bridge" ]; then
+  [ -z "$store" ] || { echo "--adb-bridge is only for sideload builds" >&2; exit 2; }
+  bridge_gradle=(-PsfAdbBridge=1)
+fi
 if [ -n "$deps" ]; then
   for d in SDL3 imgui glm; do [ -d "$deps/$d" ] || { echo "--deps: $deps/$d is missing" >&2; exit 2; }; done
 fi
@@ -162,7 +168,7 @@ task=assembleRelease
 refresh=
 for attempt in 1 2 3; do
   if (cd android && gradle --no-daemon -q "$task" -PsfJniLibs="$jni" -PsfRes="$res" -PsfAssets="$assets" \
-        -PsfSdlJava="$sdl/android-project/app/src/main/java" -PsfVersion="$version" -PsfVersionCode="$code" $unsigned ${store_gradle[@]+"${store_gradle[@]}"} ${member_gradle[@]+"${member_gradle[@]}"} $refresh) \
+        -PsfSdlJava="$sdl/android-project/app/src/main/java" -PsfVersion="$version" -PsfVersionCode="$code" $unsigned ${store_gradle[@]+"${store_gradle[@]}"} ${member_gradle[@]+"${member_gradle[@]}"} ${bridge_gradle[@]+"${bridge_gradle[@]}"} $refresh) \
         2>&1 | tee "$out/gradle.log"; then break; fi
   if [ "$attempt" -ge 3 ] || ! grep -qE 'Could not (resolve|find|get|GET)|Received status code (429|5[0-9][0-9])|timed out|Connection reset' "$out/gradle.log"; then
     exit 1
