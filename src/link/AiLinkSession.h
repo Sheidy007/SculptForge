@@ -53,6 +53,8 @@ const AiSessionClass* sessionClassOf(const AiDecision& d);
 const AiSessionClass* sessionClassById(const std::string& id);
 
 struct AiLinkPolicy {
+    std::string localWorkspace;      // optional explicitly authorized Android workspace
+    std::string localReferenceDir;   // staged reference images, read-only
     std::string projectDir;          // the saved project's folder ("" when none)
     std::vector<std::string> picked; // files and folders the user chose in a file dialog this session
 
@@ -100,7 +102,8 @@ public:
         std::string reason;
     };
 
-    explicit AiLinkSession(std::string code);
+    explicit AiLinkSession(std::string code, bool authorizedLocal = false);
+    bool authorizedLocal() const { return authorizedLocal_; }
 
     // A new connection after an unexpected drop: a hello carrying `secret` before `validUntil` (the clock handle()
     // gets) is paired at once. One try: any hello uses it up. The app passes its ticket here and forgets it.
@@ -140,6 +143,7 @@ private:
     std::string resume_, expected_;
     double expectedUntil_ = 0.0;
     bool resumed_ = false, resumeTried_ = false;
+    bool authorizedLocal_ = false;
     int attemptsLeft_ = kCodeTries;
     int rejected_ = 0;
     RateLimiter limiter_{10.0, 30.0};

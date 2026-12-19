@@ -152,6 +152,24 @@ AiDecision AiLinkPolicy::classify(const Command* cmd, const std::string& name, c
         if (!s || s->empty()) continue;
         const fs::path p = resolved(*s, projectDir);
         const std::string shown = p.empty() ? *s : fromPath(p);
+        if (!localWorkspace.empty()) {
+            // Local unattended workflow: only new model files inside its own
+            // workspace; staged PNG/JPEG references are read-only. No arbitrary
+            // filesystem access, and no modal confirmation needed for these.
+            const bool inWork = inside(p, resolved(localWorkspace, {}));
+            const bool inRef = !localReferenceDir.empty() && inside(p, resolved(localReferenceDir, {}));
+            std::string ext = fromPath(p.extension());
+            std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+            const bool model = ext == ".sfproj" || ext == ".glb" || ext == ".obj" || ext == ".stl" || ext == ".ply" || ext == ".fbx" || ext == ".usd" || ext == ".usdz";
+            const bool picture = ext == ".png" || ext == ".jpg" || ext == ".jpeg";
+            const bool save = name == "save_project" || name == "export_glb" || name == "export_stl" || name == "export_ply" || name == "save_obj" || name == "export_fbx" || name == "export_usd";
+            const bool load = name == "open" || name == "open_project" || name == "open_obj" || name == "part_append";
+            const bool reference = name == "reference_add" || name == "reference_pair" || name == "texture_project";
+            std::error_code localEc;
+            if (writer && save && inWork && model && !runnable(p) && !fs::exists(p, localEc) && !localEc) continue;
+            if (!writer && ((load && inWork && model) || (reference && (inRef || inWork) && picture))) continue;
+            return {AiVerdict::Deny, "Local AI: path or operation outside the permitted workspace, or destination already exists: " + shown};
+        }
         if (writer && !p.empty() && runnable(p)) return confirmBecause("Writes a program or settings file: %s", shown);
         std::error_code ec;
         if (writer && !p.empty() && fs::exists(p, ec) && !fs::is_directory(p, ec))
@@ -184,7 +202,8 @@ bool RateLimiter::take(double now) {
     return true;
 }
 
-AiLinkSession::AiLinkSession(std::string code) : code_(std::move(code)) {}
+AiLinkSession::AiLinkSession(std::string code, bool authorizedLocal)
+    : code_(std::move(code)), authorizedLocal_(authorizedLocal) {}
 
 void AiLinkSession::expectResume(std::string secret, double validUntil) {
     expected_ = std::move(secret);
@@ -227,6 +246,15 @@ AiLinkSession::Step AiLinkSession::handle(const std::string& line, double now) {
             return s;
         }
         client_ = sanitizeClientName(msg["client"].asString());
+        // Only the app selects this constructor option, for its private socket
+        // in the explicit ADB bridge build with Live enabled. Never from JSON.
+        if (authorizedLocal_) {
+            state_ = State::Paired;
+            attemptsLeft_ = 0;
+            s.kind = Step::Kind::Reply;
+            s.reply = issueResume();
+            return s;
+        }
         // One try at the resume secret, whatever the hello says: a second connection never gets another.
         const std::string expected = std::exchange(expected_, std::string());
         if (msg.has("resume")) {

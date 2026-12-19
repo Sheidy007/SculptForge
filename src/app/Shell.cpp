@@ -1308,6 +1308,7 @@ CanvasRect App::wholeCanvasRect() const {
 
 glm::vec4 App::freeCanvasArea() const {
     const CanvasRect c = canvasRect();
+    if (aiPresentationMode()) return glm::vec4(0.0f, 0.0f, 1.0f, 0.89f); // reserve only the AI footer
     if (hideUi_ || c.w < 1.0f || c.h < 1.0f) return glm::vec4(0.0f, 0.0f, 1.0f, 1.0f);
     float top = c.y, bottom = c.y + c.h;
     if (libraryBrowser_.open()) { // as drawTimeline places the strip beside it (along the whole canvas's edge: with the

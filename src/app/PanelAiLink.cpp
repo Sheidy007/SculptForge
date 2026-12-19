@@ -19,6 +19,7 @@
 #include "app/App.h"
 
 #include "app/I18n.h"
+#include "app/NativeDialog.h"
 #include "app/Theme.h"
 #include "app/Ui.h"
 #include "cli/McpAttach.h"
@@ -39,6 +40,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <deque>
 #include <optional>
 #include <set>
@@ -377,7 +379,18 @@ void App::pollAiLink() {
     }
     for (auto& e : events) {
         if (e.kind == AiLinkState::Event::Kind::Connected) {
-            s.session = std::make_unique<link::AiLinkSession>(link::makePairingCode());
+            s.session = std::make_unique<link::AiLinkSession>(link::makePairingCode(), ai::localBridgeAvailable());
+#ifdef __ANDROID__
+            if (s.session->authorizedLocal()) {
+                const auto folder = std::filesystem::path(dialogs::androidProjectsDir()) / "AI";
+                std::error_code ec;
+                std::filesystem::create_directories(folder, ec);
+                if (ec) { aiLinkDisconnect("Cannot create local AI workspace"); return; }
+                s.session->policy.localWorkspace = folder.string();
+                if (const char* cache = SDL_GetAndroidCachePath())
+                    s.session->policy.localReferenceDir = (std::filesystem::path(cache) / "adb-reference-inbox").string();
+            }
+#endif
             if (s.resume && seconds() <= s.resume->until) s.session->expectResume(s.resume->secret, s.resume->until);
             else s.resume.reset();
             s.sessionAllowed.clear();
@@ -436,6 +449,7 @@ void App::pollAiLink() {
         s.send(link::AiLinkSession::resultReply(r.call.id, done.ok, done.message));
         if (aiPresentationMode()) { redrawIn(0.0); return; }
     }
+    if (s.session->authorizedLocal() && commandRunning() && !s.running) return; // do not overlap a job surviving a reconnect
     if (s.queued && !s.confirm && !s.running) {
         auto call = std::move(*s.queued);
         s.queued.reset();
@@ -464,7 +478,7 @@ void App::pollAiLink() {
             s.resume.reset();
             auditLive(s.session->client(), "live_reconnect", {}, false, "refused: wrong or expired resume secret");
         }
-        if (wasPairing && s.session->state() == link::AiLinkSession::State::Paired) { // the right code
+        if ((wasPairing || (wasHello && s.session->authorizedLocal())) && s.session->state() == link::AiLinkSession::State::Paired) { // the right code
             s.resume.reset(); // (a new pairing voids an older link's secret)
             s.approving = false;
             status_ = std::string(tr("AI connected: ")) + s.session->client();
@@ -506,6 +520,14 @@ void App::pollAiLink() {
                 break;
             }
             s.session->policy.projectDir = macroProjectDir();
+            if (s.session->authorizedLocal()) {
+                s.session->policy.projectDir = s.session->policy.localWorkspace;
+                for (auto& [key, value] : step.call.args) {
+                    if (key != "path" && !(name == "reference_pair" && (key == "front" || key == "side"))) continue;
+                    if (auto* p = std::get_if<std::string>(&value); p && !p->empty() && std::filesystem::path(*p).is_relative())
+                        *p = (std::filesystem::path(s.session->policy.localWorkspace) / *p).string();
+                }
+            }
             link::AiDecision d = s.session->policy.classify(mcpIsLiveTool(name) ? nullptr : cmd, name, step.call.args);
             // A new scene clears the history: unsaved work couldn't be undone back.
             if (d.verdict == link::AiVerdict::Allow && doc_.dirty() && replacesScene(name))
@@ -518,6 +540,14 @@ void App::pollAiLink() {
                 keptScene = scene && s.grantedReplaces < kGrantedSceneReplaces && aiKeepReplacedScene();
                 if (keptScene) ++s.grantedReplaces;
                 if (keptScene || !scene) d = {};
+            }
+            if (s.session->authorizedLocal() && d.verdict == link::AiVerdict::Confirm) {
+                if (d.format && std::string(d.format) == link::kAskReplacesScene && aiKeepReplacedScene()) {
+                    keptScene = true;
+                    d = {};
+                } else {
+                    d = {link::AiVerdict::Deny, "Local AI does not prompt: " + d.reason};
+                }
             }
             if (d.verdict == link::AiVerdict::Deny) {
                 s.activityError = true;

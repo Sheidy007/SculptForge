@@ -835,3 +835,31 @@ TEST(agent_tools_blockout_measure_overview) {
     CHECK(!reg.execute(doc, "blockout", {{"spheres", std::string("0,0,0,1 | 1,0,0,1,5")}}).ok);
     CHECK(!reg.execute(doc, "measure", {{"part", std::string("Nope")}}).ok);
 }
+
+TEST(ai_link_authorized_local_without_approval) {
+    AiLinkSession local("123456", true);
+    auto hello = local.handle(R"({"hello":"sculptforge-live","v":1,"client":"ADB"})", 0.0);
+    CHECK(hello.kind == Kind::Reply);
+    CHECK(local.state() == AiLinkSession::State::Paired);
+    CHECK(local.handle(call(1, "mesh_info"), 0.1).kind == Kind::Execute);
+    AiLinkSession ordinary("123456");
+    CHECK(ordinary.handle(R"({"hello":"sculptforge-live","authorizedLocal":true})", 0.0).kind == Kind::ShowApproval);
+    CHECK(ordinary.state() == AiLinkSession::State::Pairing);
+}
+TEST(ai_link_local_workspace_policy) {
+    const std::string d = scratchDir("sf_local_workspace_test");
+    AiLinkPolicy p;
+    p.localWorkspace = d + "/work";
+    p.localReferenceDir = d + "/refs";
+    p.projectDir = p.localWorkspace;
+    std::filesystem::create_directories(p.localWorkspace);
+    std::filesystem::create_directories(p.localReferenceDir);
+    CommandRegistry reg;
+    CHECK(p.classify(reg.find("save_project"), "save_project", {{"path", std::string("lion.sfproj")}}).verdict == AiVerdict::Allow);
+    std::ofstream(p.localWorkspace + "/lion.sfproj") << "existing";
+    CHECK(p.classify(reg.find("save_project"), "save_project", {{"path", std::string("lion.sfproj")}}).verdict == AiVerdict::Deny);
+    CHECK(p.classify(reg.find("save_project"), "save_project", {{"path", std::string("../other.sfproj")}}).verdict == AiVerdict::Deny);
+    CHECK(p.classify(reg.find("reference_add"), "reference_add", {{"path", p.localReferenceDir + "/lion.png"}}).verdict == AiVerdict::Allow);
+    CHECK(p.classify(reg.find("save_project"), "save_project", {{"path", p.localReferenceDir + "/bad.sfproj"}}).verdict == AiVerdict::Deny);
+    std::filesystem::remove_all(d);
+}
