@@ -783,6 +783,17 @@ Json mcpLiveTools() {
                                          "preset's own size on the model).")},
          {"strength", schemaProp("number", "0-1 (default 0.5; a detail preset's own).")},
          {"strict", schemaProp("boolean", "Reject the entire stroke if any sample misses the surface (recommended for AI; default false).")},
+         {"pressure", schemaProp("number", "Start pressure 0..1 (default 1).")},
+         {"pressure_end", schemaProp("number", "End pressure 0..1.")},
+         {"taper", schemaProp("number", "Ordinary dab radius at stroke ends / middle radius, 0.1..1.")},
+         {"surface_distance", schemaProp("boolean", "Constrain along connected surface.")},
+         {"visible_only", schemaProp("boolean", "Do not affect hidden-back surfaces.")},
+         {"contact_facing", schemaProp("boolean", "Restrict by picked surface normal.")},
+         {"facing_angle", schemaProp("number", "Contact normal angle 0..180 degrees.")},
+         {"alpha_angle", schemaProp("number", "Rotate alpha in degrees.")},
+         {"curve", schemaProp("boolean", "Interpolate with a curve; false for straight segments.")},
+         {"spacing", schemaProp("number", "Dab spacing relative to radius.")},
+         {"seed", schemaProp("number", "Deterministic brush jitter seed.")},
          {"invert", schemaProp("boolean", "Carve instead of build (like holding Alt).")},
          {"symmetry", schemaProp("string", "Mirror across these world planes, e.g. \"x\" (default none).")}}));
     // A window command (the app registers it; the headless registry has none): listed here too so the list a client reads
