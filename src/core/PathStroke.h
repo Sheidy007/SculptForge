@@ -23,6 +23,7 @@ struct PathStroke {
     float strength = 0.5f; // 0..1
     float pressure = 1.0f; // pen pressure, 0..1 (at the start of the path when pressureEnd is set)
     float pressureEnd = -1.0f; // >= 0: the pressure eases linearly from `pressure` to this along the path (a pen stroke)
+    float taper = 1.0f; // radius at the two ends / middle radius, ordinary brush dabs
     bool invert = false;
     bool curve = true;     // pass a smooth Catmull-Rom curve through the points (else straight segments)
     float spacing = -1.0f; // dab spacing as a fraction of the radius; < 0: the recipe's (0.15 for built-ins)
