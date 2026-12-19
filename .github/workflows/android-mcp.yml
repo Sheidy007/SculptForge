@@ -38,7 +38,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          scripts/android-build.sh --local-fork --adb-bridge --abi arm64-v8a --out build-android/mcp | tee apk-path.txt
+          scripts/android-build.sh --local-fork --adb-bridge --unsigned --abi arm64-v8a --out build-android/mcp | tee apk-path.txt
       - name: Verify local fork configuration
         shell: bash
         run: |
@@ -47,6 +47,23 @@ jobs:
           for option in SCULPTFORGE_MEMBER_SIGNIN SCULPTFORGE_STORE_BILLING SCULPTFORGE_STORE_GATE SCULPTFORGE_EXTERNAL_PAYMENT_LINKS SCULPTFORGE_ANDROID_UPDATE_CHECK; do
             grep -Fx "$option:BOOL=OFF" "$cache"
           done
+      - name: Sign local fork APK with dedicated reproducible public test key
+        shell: bash
+        run: |
+          set -euo pipefail
+          unsigned="$(tail -1 apk-path.txt)"
+          [[ "$unsigned" == build-android/mcp/*-unsigned.apk ]]
+          apk="${unsigned%-unsigned.apk}-test.apk"
+          tools="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          keydir="$(mktemp -d)"
+          trap 'rm -rf "$keydir"' EXIT
+          python3 signing/generate-local-public-test-key.py "$keydir"
+          "$tools/zipalign" -c -P 16 4 "$unsigned"
+          "$tools/apksigner" sign --key "$keydir/public-test.pk8" --cert "$keydir/public-test.x509.pem" --out "$apk" "$unsigned"
+          "$tools/apksigner" verify --verbose --print-certs "$apk" | tee signature.txt
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 767a20a1ea01fd681003d3e6a6116bbc7be0a7c624b2c99a1f263ab57c3bce44' signature.txt
+          rm "$unsigned"
+          printf '%s\n' "$apk" > apk-path.txt
       - name: Verify APK manifest and signature
         shell: bash
         run: |
@@ -63,6 +80,7 @@ jobs:
         with:
           name: sculptforge-android-mcp-arm64-v8a
           path: |
-            build-android/mcp/*.apk
+            build-android/mcp/*-local-test.apk
+            signature.txt
             build-android/mcp/SHA256SUMS
           retention-days: 14
