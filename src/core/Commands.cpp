@@ -883,7 +883,14 @@ CommandRegistry::CommandRegistry() {
            "Secondary forms want 1.5-4%, fine detail 0.3-1% on a mesh whose edges are under radius / 2.5.",
            false},
           {"strength", T::Number, "Strength 0-1 (default 0.5; a detail preset's own).", false},
-          {"pressure", T::Number, "Constant pen pressure 0-1 (default 1).", false},
+          {"pressure", T::Number, "Pen pressure 0-1 (default 1; start pressure if pressure_end is set).", false},
+          {"pressure_end", T::Number, "End pressure 0-1; interpolated along the stroke.", false},
+          {"taper", T::Number, "Radius at both ends as a fraction of the middle radius (0.1-1, default 1).", false},
+          {"surface_distance", T::Bool, "Use connected surface distance rather than through-space distance.", false},
+          {"visible_only", T::Bool, "Restrict the dab to the visible surface.", false},
+          {"contact_facing", T::Bool, "Restrict by the picked surface normal.", false},
+          {"facing_angle", T::Number, "Contact-facing angle in degrees 0-180.", false},
+          {"alpha_angle", T::Number, "Rotate brush alpha in degrees.", false},
           {"invert", T::Bool, "Invert the brush (carve instead of build, like holding Alt).", false},
           {"curve", T::Bool, "Smooth curve through the points (default true); false = straight segments.", false},
           {"spacing", T::Number, "Dab spacing as a fraction of the radius (default: the brush's own).", false},
@@ -901,6 +908,19 @@ CommandRegistry::CommandRegistry() {
              st.radius = float(argNumber(a, "radius", detail ? detail->size * diag : 0.0));
              st.strength = float(argNumber(a, "strength", detail ? detail->strength : 0.5));
              st.pressure = float(argNumber(a, "pressure", 1.0));
+             st.pressureEnd = float(argNumber(a, "pressure_end", -1.0));
+             st.taper = float(argNumber(a, "taper", 1.0));
+             st.surfaceDistance = argBool(a, "surface_distance", false);
+             st.visibleOnly = argBool(a, "visible_only", false);
+             st.contactFacing = argBool(a, "contact_facing", false);
+             st.facingAngle = float(argNumber(a, "facing_angle", 180.0));
+             st.alphaAngle = glm::radians(float(argNumber(a, "alpha_angle", 0.0)));
+             if (!std::isfinite(st.radius) || !std::isfinite(st.strength) || !std::isfinite(st.pressure) ||
+                 !std::isfinite(st.pressureEnd) || !std::isfinite(st.taper) || !std::isfinite(st.facingAngle) ||
+                 !std::isfinite(st.alphaAngle) || st.pressure < 0 || st.pressure > 1 ||
+                 (a.contains("pressure_end") && (st.pressureEnd < 0 || st.pressureEnd > 1)) ||
+                 st.taper < 0.1f || st.taper > 1.0f || st.facingAngle < 0 || st.facingAngle > 180)
+                 return {false, "Invalid stroke numeric arguments"};
              st.invert = argBool(a, "invert", false) != (detail && detail->invert);
              st.curve = argBool(a, "curve", true);
              st.spacing = float(argNumber(a, "spacing", detail ? detail->spacing : -1.0));
