@@ -35,7 +35,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <!-- Disabled in normal APKs. Explicit --adb-bridge builds expose only the local ADB shell,
+        <!-- Disabled in normal APKs. Explicit ADB-bridge builds expose only the local ADB shell,
              not a TCP port or a general Android command executor. -->
         <provider
             android:name=".AdbBridgeProvider"

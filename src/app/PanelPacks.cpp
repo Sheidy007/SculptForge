@@ -36,10 +36,6 @@ std::string utf8(const fs::path& p) {
     const std::u8string s = p.u8string();
     return std::string(s.begin(), s.end());
 }
-std::string lowerText(std::string s) {
-    for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-}
 // "Clean Up Scan" -> "clean_up_scan": a stable piece of an action id.
 std::string slug(const std::string& s) {
     std::string out;

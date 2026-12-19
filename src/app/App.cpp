@@ -3065,6 +3065,7 @@ void App::onMouseMove(float x, float y, float dx, float dy, bool fromPen) {
     case Drag::Tube: tubeDragTo(x, y); break;
     case Drag::AirStroke: airStrokeTo(x, y); break;
     case Drag::Eyedropper: eyedropperMove(); break;
+    case Drag::Insert: break; // (insertion has no motion handling here)
     case Drag::QuickRemesh: break; // (remeshes when let go)
     case Drag::RefreshTopology: refreshTopologyTo(x, y); break; // (the drag key held, on the model: PanelRetopo.cpp)
     case Drag::SizeScrub:

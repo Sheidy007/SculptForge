@@ -1994,13 +1994,12 @@ void App::drawBenchBar(const CanvasRect& r) {
     const float fs = ImGui::GetFontSize();
     auto width = [&](const char* text) { return font->CalcTextSizeA(fs, FLT_MAX, 0.0f, text).x; };
     std::vector<std::string> names;
-    float full = 0.0f, icons = 0.0f;
+    float full = 0.0f;
     for (const Bench& b : benches_.benches) {
         names.push_back(benchShownName(b));
         const BenchDef* def = findBuiltinBench(b.id);
         const float iw = width(def ? def->icon : ICON_LC_STAR);
         full += 2.0f * pad + iw + iconGap + width(names.back().c_str()) + gap;
-        icons += 2.0f * pad + iw + gap;
     }
     const float plusW = tabH;
     const bool compact = 8.0f * s + full + plusW > r.w; // icons only, the active tab keeps its name

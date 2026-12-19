@@ -19,8 +19,6 @@ namespace sf::garment {
 
 namespace {
 
-constexpr float kPi = 3.14159265358979f;
-
 glm::vec2 bezier(glm::vec2 p0, glm::vec2 c1, glm::vec2 c2, glm::vec2 p1, float u) {
     const float v = 1.0f - u;
     return v * v * v * p0 + 3.0f * v * v * u * c1 + 3.0f * v * u * u * c2 + u * u * u * p1;

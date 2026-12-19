@@ -25,7 +25,7 @@ namespace sf {
 
 class CommandRegistry;
 struct Document;
-struct Mesh;
+class Mesh;
 
 struct DetailPreset {
     const char* name;  // "Detail Pores"

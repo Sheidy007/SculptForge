@@ -1142,7 +1142,7 @@ void prolongUvs(const SubdivTopology& tp, const std::vector<glm::vec2>& coarse, 
     outFlags.assign(nf, 0);
     forEachFineFace(tp, [&](size_t f, uint32_t p, uint32_t, const uint8_t* code) {
         if (flags && !(*flags)[tp.polyTris[p].x] && (tp.polyTris[p].y == kNone || !(*flags)[tp.polyTris[p].y])) return;
-        const uint32_t o = tp.polyOffsets[p], n = polySize(tp, p);
+        const uint32_t n = polySize(tp, p);
         auto cu = [&](uint32_t i) { return coarse[tp.polyCorner(p, i % n)]; };
         for (int c = 0; c < 3; ++c) {
             glm::vec2 uv;

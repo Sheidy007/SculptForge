@@ -145,7 +145,12 @@ std::vector<EnvironmentInfo>& mutableEnvironments() {
             for (const auto& f : files) {
                 const std::u8string stem = f.stem().u8string(), full = f.u8string();
                 const std::string s(stem.begin(), stem.end());
-                list.push_back({s, s, std::string(full.begin(), full.end()), "From " + std::string(kHdriPathVariable), -1, false});
+                list.emplace_back();
+                EnvironmentInfo& info = list.back();
+                info.id = s;
+                info.label = s;
+                info.path.assign(full.begin(), full.end());
+                info.credit = "From " + std::string(kHdriPathVariable);
             }
         }
     });

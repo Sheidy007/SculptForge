@@ -34,7 +34,7 @@ constexpr ImGuiWindowFlags kPanelFlags = ImGuiWindowFlags_NoDecoration | ImGuiWi
                                          ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoBackground;
 
 // The shelf's tiles: the seven families, then Mask and the Library.
-constexpr int kMaskTile = ui2027::kFamilyCount, kLibraryTile = ui2027::kFamilyCount + 1, kTileCount = ui2027::kFamilyCount + 2;
+constexpr int kMaskTile = ui2027::kFamilyCount, kTileCount = ui2027::kFamilyCount + 2;
 
 std::string actionIdOf(BrushType t) { // "brush.sharpcrease": the spelling Config.cpp registers
     std::string id = "brush.";

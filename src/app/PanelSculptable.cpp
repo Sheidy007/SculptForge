@@ -369,8 +369,8 @@ void App::drawSculptableSection() {
         static const char* help[3] = {
             "Game: about 4,000 quads, light enough for real-time characters and props.",
             "Film: about 12,000 quads, for close-ups and smooth deformation.",
-            "Sculpt: a 2,000-quad base with 2 subdivision levels, the scan's detail projected onto the top level, "
-            "ready to sculpt with levels."};
+            ("Sculpt: a 2,000-quad base with 2 subdivision levels, the scan's detail projected onto the top level, "
+            "ready to sculpt with levels.")};
         ui::HelpText(kPresetLabels[i], nullptr, help[i], kPath);
     }
     ImGui::Checkbox(tr("Face loops"), &s.faceLoops);

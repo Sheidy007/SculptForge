@@ -484,7 +484,7 @@ void App::drawWhatsNew() {
     const float barH = 72.0f * k;
     const float noteH = noteRow * k; // the membership line sits above the footer bar
     const float footerH = barH + noteH;
-    const float top = a.y + 124.0f * k, bottom = b.y - footerH, innerW = size.x - pad * 2.0f, gap = 16.0f * k;
+    const float top = a.y + 124.0f * k, bottom = b.y - footerH, gap = 16.0f * k;
     const CardSizes z = cardSizes(k);
     const int rest = z.rest, cols = z.cols, rows = z.rows;
     const float smallW = z.smallW, smallPic = z.smallPic, smallH = z.smallH;

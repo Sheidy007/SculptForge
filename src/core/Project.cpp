@@ -542,11 +542,6 @@ bool readMesh(Reader& r, const Json& mj, const Json& lj, Mesh& m, std::string& e
     return true;
 }
 
-void finishMesh(Mesh& m) {
-    m.rebuildTopology();
-    m.recomputeAllNormals();
-}
-
 // Paint layers (core/PaintLayer.h) are their own Part key, "paint_layers", next to "mesh":
 // readers that don't know it load `mesh.colors`, the composited (flattened) paint.
 Json writePaintLayers(Writer& w, const std::string& prefix, const Mesh& m) {

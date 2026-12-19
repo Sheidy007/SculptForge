@@ -1807,7 +1807,9 @@ bool saveUsd(const std::string& path, const std::vector<MeshObjectRef>& meshesIn
     const std::string text = buildUsda(meshes, pngs, hasSplats ? splats : nullptr, name, animation, pbr);
     if (ext == ".usdz") {
         std::string inner = usdIdentifier(name.empty() ? "Sculpt" : name) + ".usda";
-        std::vector<ZipEntry> entries = {{inner, std::vector<uint8_t>(text.begin(), text.end())}};
+        std::vector<ZipEntry> entries;
+        entries.push_back({std::move(inner), {}});
+        entries.back().data.assign(text.begin(), text.end());
         for (size_t i = 0; i < meshes.size(); ++i) {
             if (pngs[i].empty()) continue;
             entries.push_back({pngs[i], {}});

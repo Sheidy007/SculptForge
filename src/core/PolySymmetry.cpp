@@ -100,7 +100,8 @@ Polygon polygonOf(const Mesh& mesh, uint32_t t) {
         for (uint32_t w : {b.x, b.y, b.z})
             if (w != a.x && w != a.y && w != a.z) p.v[3] = w, p.n = 4;
     }
-    std::sort(p.v.begin(), p.v.begin() + p.n);
+    if (p.n == 4) std::sort(p.v.begin(), p.v.end());
+    else std::sort(p.v.begin(), p.v.begin() + 3);
     return p;
 }
 
@@ -180,7 +181,8 @@ PolyMirrorStats mirrorPolySelection(const Mesh& mesh, const EdgeTopology& topo, 
                 }
                 uint32_t found = ~0u;
                 if (all) {
-                    std::sort(image.v.begin(), image.v.begin() + image.n);
+                    if (image.n == 4) std::sort(image.v.begin(), image.v.end());
+                    else std::sort(image.v.begin(), image.v.begin() + 3);
                     for (uint32_t i = off[image.v[0]]; i < off[image.v[0] + 1] && found == ~0u; ++i) {
                         const Polygon q = polygonOf(mesh, list[i]);
                         if (q.n == image.n && std::equal(q.v.begin(), q.v.begin() + q.n, image.v.begin())) found = list[i];

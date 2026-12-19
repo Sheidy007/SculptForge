@@ -60,7 +60,7 @@ HttpResponse followRedirects(const std::string& url, const std::function<bool(co
 struct MultipartField {
     std::string name;
     std::string value;
-    std::string fileName;
+    std::string fileName{};
     std::string contentType = "application/octet-stream";
 };
 // Builds the body; `contentTypeHeader` receives the matching "Content-Type: multipart/form-data; boundary=..." header.

@@ -53,11 +53,6 @@ void bullet(const std::string& text) {
     ImGui::TextWrapped("%s", text.c_str());
 }
 
-std::string upperCase(std::string s) {
-    for (char& c : s) c = char(std::toupper(static_cast<unsigned char>(c)));
-    return s;
-}
-
 bool envTurbo() {
     const char* v = std::getenv("SF_TURBO");
     return v && *v == '1';
@@ -438,7 +433,6 @@ bool App::tierCardEvent(const SDL_Event& e) {
     if (!hwProfile_ || !hwProfile_->tierCard || hwProfile_->calibrator || tierCardCovered()) return false;
     if (options_.benchmark || !options_.benchmarkScript.empty() || !options_.demo.empty()) return false; // (not shown)
     HwProfileUi& hw = *hwProfile_;
-    const ImGuiIO& io = ImGui::GetIO();
     auto onCard = [](float x, float y) {
         const char* top = ui::FloatingWindowAt(ImVec2(x, y));
         return top && std::string(top).rfind("##tiercard", 0) == 0;

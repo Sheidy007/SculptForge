@@ -1019,7 +1019,6 @@ void Demo::buildGameReady() {
     // Medium shot: the sculpt and the Tool tray together; the face for close-ups.
     const ImVec2 medium(1180.0f * k, 560.0f * k);
     auto face = [this] { return onModel(0.5f, 0.33f); };
-    auto at = [this](float u, float v) { return [this, u, v] { return onModel(u, v); }; };
 
     fadeTo(0.0f, 0.9f);
     caption("Blend shapes", "Sculpt an expression on its own layer", 3.6f);

@@ -25,7 +25,7 @@ struct Span {
     std::string text;
     bool bold = false, italic = false, code = false, kbd = false;
     bool path = false;  // a menu path (bold "Edit > Preferences"), drawn as chips
-    std::string link; // target when the span is (part of) a link
+    std::string link{}; // target when the span is (part of) a link
 };
 using Spans = std::vector<Span>;
 

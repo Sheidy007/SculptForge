@@ -18,7 +18,7 @@
 
 namespace sf {
 
-class Document;
+struct Document;
 
 // Every brush preview is the same clay ball, sculpted on its front and shot from the same camera with the
 // same material, so the shelf and the pickers read as one icon set.

@@ -319,7 +319,7 @@ void App::drawStoreRestoreAnswer(float width) {
 // The subscription's terms (App Review: price and period are on the buttons above; here auto-renewal, how to cancel, the
 // free trial's end), the store's own subscription page, and the privacy policy and terms of use.
 void App::drawStoreTerms() {
-    const float w = ImGui::GetContentRegionAvail().x;
+    [[maybe_unused]] const float w = ImGui::GetContentRegionAvail().x;
     ImGui::PushTextWrapPos(0.0f);
 #ifdef SF_IOS
     ImGui::TextDisabled("%s", tr("SculptForge Membership is an auto-renewing subscription, monthly or yearly at the price on its "

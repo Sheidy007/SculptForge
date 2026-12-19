@@ -488,7 +488,6 @@ CoarseLevels buildCoarseLevels(const Mesh& mesh, const UploadOrder& order) {
         std::vector<std::array<uint32_t, 3>> tris;
         for (size_t c = c0; c < c1; ++c) {
             CoarseLevels::Lod& lod = L.clusters[c];
-            size_t previous = order.clusterTriangles(uint32_t(c));
             for (int level = 0; level < int(L.levels.size()); ++level) {
                 float error = 0.0f;
                 if (!clusterOnCells(L, mesh, order, uint32_t(c), level, tris, error)) break; // (every level: one is drawn for all)
@@ -500,7 +499,6 @@ CoarseLevels buildCoarseLevels(const Mesh& mesh, const UploadOrder& order) {
                 lod.error[lod.levels] = std::max(error, lod.levels > 0 ? lod.error[lod.levels - 1] : 0.0f);
                 ++lod.levels;
                 for (const auto& m : tris) lists[c].insert(lists[c].end(), m.begin(), m.end());
-                previous = tris.size();
             }
             lists[c].shrink_to_fit();
         }

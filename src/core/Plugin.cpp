@@ -262,7 +262,7 @@ private:
 
 #endif // SF_HAVE_WASMTIME
 
-uint32_t rdu32(const uint8_t* p) {
+[[maybe_unused]] uint32_t rdu32(const uint8_t* p) {
     uint32_t v;
     std::memcpy(&v, p, 4);
     return v; // WebAssembly and every platform we build for are little-endian

@@ -603,9 +603,9 @@ void App::registerGarmentActions() {
         nullptr, nullptr, "Add panels from an SVG: every closed shape, at the file's real size.", "garment_import");
     add("garment.frame", "Frame", ICON_LC_FOCUS, "", [this] { garments_->frame = true; }, nullptr, nullptr,
         "Fit every panel in the view (F over it).");
-    add("garment.undo", "Undo", ICON_LC_UNDO_2, "", [this, ui] { GarmentUi u = ui(); u.restore(u.s.undo, u.s.redo); },
+    add("garment.undo", "Undo", ICON_LC_UNDO_2, "", [ui] { GarmentUi u = ui(); u.restore(u.s.undo, u.s.redo); },
         nullptr, [this] { return !garments_->undo.empty(); }, "Undo the last pattern edit (Ctrl+Z over the window).");
-    add("garment.redo", "Redo", ICON_LC_REDO_2, "", [this, ui] { GarmentUi u = ui(); u.restore(u.s.redo, u.s.undo); },
+    add("garment.redo", "Redo", ICON_LC_REDO_2, "", [ui] { GarmentUi u = ui(); u.restore(u.s.redo, u.s.undo); },
         nullptr, [this] { return !garments_->redo.empty(); }, "Redo it (Ctrl+Shift+Z over the window).");
 }
 

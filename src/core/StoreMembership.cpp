@@ -27,8 +27,6 @@ std::string cleanValue(std::string_view v) {
 
 bool flag(std::string_view v) { return v == "1"; }
 
-int64_t latest(const Cache& c, int64_t now) { return std::max(now, c.highestSeen); }
-
 } // namespace
 
 std::string parseSnapshot(std::string_view text, Snapshot& out) {

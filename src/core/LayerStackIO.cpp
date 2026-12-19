@@ -9,6 +9,8 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
+#include <memory>
 
 #define STBI_NO_STDIO
 #include "stb_image.h"
@@ -70,14 +72,14 @@ std::vector<uint8_t> encodeTileImage(const TileImage& img) {
             raw.insert(raw.end(), t->data.begin(), t->data.begin() + std::ptrdiff_t(kTileImageTexels * tb));
         }
     }
+    if (raw.size() > size_t(std::numeric_limits<int>::max())) return {};
     int zlen = 0;
-    unsigned char* z = stbi_zlib_compress(raw.data(), int(raw.size()), &zlen, 6);
+    std::unique_ptr<unsigned char, decltype(&std::free)> z(stbi_zlib_compress(raw.data(), int(raw.size()), &zlen, 6), &std::free);
+    if (!z || zlen <= 0) return {};
     std::vector<uint8_t> out;
     put32(out, uint32_t(raw.size()));
-    if (z) {
-        out.insert(out.end(), z, z + zlen);
-        std::free(z);
-    }
+    out.resize(4 + size_t(zlen));
+    std::memcpy(out.data() + 4, z.get(), size_t(zlen));
     return out;
 }
 

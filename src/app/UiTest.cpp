@@ -5370,7 +5370,7 @@ bool Demo::parseStep(int line, const std::vector<std::string>& w, std::string& e
         if (!need(1)) return false;
         const bool off = w[1] == "off";
         if (!off && !need(3)) return false;
-        run([this, off, fresh = !off && w.size() > 4 && w[4] == "fresh", pw = off ? 0 : int(num(1, 0)), ph = off ? 0 : int(num(2, 0)), d = off ? 0.0f : num(3, 100) / 100.0f] {
+        run([this, fresh = !off && w.size() > 4 && w[4] == "fresh", pw = off ? 0 : int(num(1, 0)), ph = off ? 0 : int(num(2, 0)), d = off ? 0.0f : num(3, 100) / 100.0f] {
             app_.touchDisplay_ = {pw, ph};
             app_.displayScaleOverride_ = d;
             if (fresh) app_.applyTouchLayoutDefaults(); // as a new install on this screen starts

@@ -244,7 +244,6 @@ std::string runFocusBenchmark(const BenchOptions& o) {
                         {"Move r=0.1 (~80 px), micro surface", BrushType::Move, true, 0.10f, true},
                         {"Move r=0.1, base cage (default)", BrushType::Move, true, 0.10f, true, false},
                         {"Clay r=0.08, no prediction", BrushType::Clay, false, 0.08f, false}};
-    int stroke = 0;
     for (const Row& row : rows) {
         if (!o.brushFilter.empty() && std::string(row.name).find(o.brushFilter) == std::string::npos) continue;
         log(std::string("  ") + row.name);
@@ -261,7 +260,6 @@ std::string runFocusBenchmark(const BenchOptions& o) {
            << fmt("%.2f", percentile(r.dab, 0.99)) << "** | " << fmt("%.2f", percentile(r.dab, 1.0)) << " | "
            << fmt("%.2f", percentile(r.frame, 0.99)) << " | " << r.syncPromoted << " | " << fmt("%.1f", r.undoMs) << " | "
            << fmt("%.1f", r.redoMs) << " | " << fmt("%.0f KB", double(r.undoBytes) / 1e3) << " |\n";
-        ++stroke;
         if (o.partial) o.partial(md.str());
     }
     md << "\n";

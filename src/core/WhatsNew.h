@@ -38,8 +38,8 @@ inline constexpr int kSinceCards = 8;    // cards in the "New since" window; the
 
 struct Card {
     std::string title, line, image, action, link;
-    std::string clip;   // the website's video
-    std::string frames; // the app's frame sheet (empty: the still image)
+    std::string clip{};   // the website's video
+    std::string frames{}; // the app's frame sheet (empty: the still image)
     int frameCols = 0, frameRows = 0, frameFps = 0;
 };
 

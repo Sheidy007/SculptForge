@@ -120,7 +120,7 @@ bool updateDryRun() {
 
 // Runs a system tool for the macOS install (update::MacTools::run): by its absolute path, no shell, stdin closed,
 // output discarded; its exit code, -1 when it couldn't start.
-int runTool(const std::vector<std::string>& argv) {
+[[maybe_unused]] int runTool(const std::vector<std::string>& argv) {
     if (argv.empty()) return -1;
     ai::ChildProcess tool;
     std::string error;

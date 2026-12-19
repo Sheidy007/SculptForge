@@ -1351,7 +1351,7 @@ void App::startUpdateCheck(bool manual) {
     const bool featuredToo = !studioMode().active && policy::current().updateFeed.empty() && policy::current().updateMirror.empty();
 #endif
     const std::string featuredDir = prefDir_;
-    const bool started = httpWorkers_.start([job, source, fallback, channel, member, featuredToo, featuredDir] {
+    const bool started = httpWorkers_.start([job, source, fallback, channel, member, featuredToo = featuredToo, featuredDir] {
         std::string body;
         // A URL or a local file (a studio's mirror on a share; UI tests).
         auto fetch = [&](const std::string& from) { return readFeedText(from, body, job->error); };

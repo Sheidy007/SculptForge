@@ -188,7 +188,7 @@ rtc::Configuration localConfiguration(uint16_t port = 0) {
 
 } // namespace
 
-FaceRtc::FaceRtc(Mode mode, uint16_t icePort) : impl_(std::make_unique<Impl>()), mode_(mode), icePort_(icePort) {
+FaceRtc::FaceRtc(Mode mode, uint16_t icePort) : mode_(mode), icePort_(icePort), impl_(std::make_unique<Impl>()) {
     static std::once_flag logging;
     // SCULPTFORGE_RTC_LOG=1 (2: every packet): WebRTC's own log (ICE candidates and checks) on stderr, for connection problems.
     std::call_once(logging, [] {
@@ -412,7 +412,7 @@ bool webrtcAvailable() { return false; }
 
 struct FaceRtc::Impl {};
 
-FaceRtc::FaceRtc(Mode mode, uint16_t icePort) : impl_(std::make_unique<Impl>()), mode_(mode), icePort_(icePort) {}
+FaceRtc::FaceRtc(Mode mode, uint16_t icePort) : mode_(mode), icePort_(icePort), impl_(std::make_unique<Impl>()) {}
 FaceRtc::~FaceRtc() = default;
 FaceRtc::State FaceRtc::state() const { return State::Idle; }
 

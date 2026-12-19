@@ -33,7 +33,7 @@ struct BrushOrigin {
     std::string path; // the .sfbrush file it was loaded from or is saved to (user, gallery, studio)
     // A built-in or studio brush of the same name this user/gallery brush hides (Session = none).
     BrushSource overrides = BrushSource::Session;
-    std::string pack; // Pack: the pack's name (the lists show it as the brush's tag)
+    std::string pack{}; // Pack: the pack's name (the lists show it as the brush's tag)
 };
 
 struct BrushRecipe {

@@ -897,7 +897,7 @@ void App::registerUvEditorActions() {
     for (int i = 0; i < 4; ++i) {
         const UvSelectMode mode = UvSelectMode(i);
         add(modeIds[i], modeLabels[i], nullptr, modeKeys[i],
-            [this, mode, runUv] { runUv("uv_select", {{"op", std::string("mode")}, {"mode", std::string(uvSelectModeId(mode))}}); },
+            [mode, runUv] { runUv("uv_select", {{"op", std::string("mode")}, {"mode", std::string(uvSelectModeId(mode))}}); },
             [this, mode] { return doc_.uvSelection.mode == mode; }, uvs,
             "Select UV vertices, edges, faces or whole islands (1-4 while the pointer is over the UV view). The "
             "selection converts when you switch.",
@@ -931,12 +931,12 @@ void App::registerUvEditorActions() {
     add("uv.seam_clear_all", "Clear All", nullptr, "", [runUv] { runUv("uv_seam", {{"op", std::string("clear_all")}}); }, nullptr,
         nullptr, "Clear every marked seam.", "uv_seam");
     add("uv.tool_seams", "Seam Tool", ICON_LC_SPLINE, "",
-        [this, st] { st().tool = st().tool == 1 ? 0 : 1; }, [this] { return uvEditor_ && uvEditor_->tool == 1; },
+        [st] { st().tool = st().tool == 1 ? 0 : 1; }, [this] { return uvEditor_ && uvEditor_->tool == 1; },
         [this] { return doc_.mesh.triangleCount() > 0; },
         "Draw seams on the model: drag along the edges you want cut (each stretch follows the shortest edge path); "
         "Alt+drag clears them. Seams show in red on the model while the UV Editor is open.");
     add("uv.tool_select", "Select in 3D", ICON_LC_BOX_SELECT, "",
-        [this, st] { st().tool = st().tool == 2 ? 0 : 2; }, [this] { return uvEditor_ && uvEditor_->tool == 2; }, uvs,
+        [st] { st().tool = st().tool == 2 ? 0 : 2; }, [this] { return uvEditor_ && uvEditor_->tool == 2; }, uvs,
         "Select on the model: click or drag over it to select faces, islands, vertices or edges (the UV Editor's mode); "
         "Alt removes. The selection shows in both views.");
     add("uv.pin", "Pin", ICON_LC_PIN, "", [runUv] { runUv("uv_edit", {{"op", std::string("pin")}}); }, nullptr, selected,

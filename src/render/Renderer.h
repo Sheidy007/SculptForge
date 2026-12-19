@@ -202,7 +202,7 @@ struct SceneMesh {
     bool hideMicro = false; // draw the base surface, not the micro level on it (RenderSettings::showMicro)
     const MeshOverlay* overlay = nullptr; // the UV Editor's view of the active mesh (must outlive the frame)
     glm::mat4 model{1.0f}; // where the mesh is in the scene (Part::transform)
-    PartGlass glass;       // the Part's glass look: drawn after the opaque Parts, farthest first (Part::glass)
+    PartGlass glass{};       // the Part's glass look: drawn after the opaque Parts, farthest first (Part::glass)
 };
 
 // Part of the target the 3D view is drawn into (framebuffer pixels, origin bottom-left); the rest is
@@ -888,10 +888,10 @@ private:
     struct DrawItem {
         uint32_t id;
         bool active;
-        bool flat;
+        bool flat = false;
         bool moved = false;      // drawn with `model` (a linked copy, #94)
         glm::mat4 model{1.0f};
-        PartGlass glass;
+        PartGlass glass{};
         bool glassDraw = false;  // drawn this frame in the glass pass (set by draw(); drawItem skips it in the opaque ones)
     };
     // Glass (core/PartGlass.h): drawn after the opaque Parts and X-Ray, each Part farthest first as its back faces and

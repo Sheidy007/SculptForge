@@ -111,7 +111,9 @@ public:
     // False when `cancelled` said so between levels (the finest coarsening takes a second or two on a dense proxy).
     bool build(const SparseMatrix<S>& A, const std::function<bool()>& cancelled = {}) {
         levels_.clear();
-        levels_.push_back({A, {}, {}});
+        Level first{};
+        first.A = A;
+        levels_.push_back(std::move(first));
         cancel_ = &cancelled, stopped_ = false;
         while (levels_.back().A.n > 400 && levels_.size() < 30) {
             if (cancelled && cancelled()) return false;

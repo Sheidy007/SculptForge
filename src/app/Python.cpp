@@ -272,7 +272,7 @@ void PythonScripting::runStartupScripts(bool again) {
     if (startupRan_ && !again) return;
     startupRan_ = true;
     if (!enabled()) return; // (reads python.json: a few hundred bytes, once; off, or a policy's never: nothing runs)
-    for (const auto [path, sha] : std::vector(startup_)) {
+    for (const auto& [path, sha] : std::vector(startup_)) {
         const std::u8string name8 = fsPath(path).filename().u8string();
         const std::string name(name8.begin(), name8.end());
         // Read once: the bytes hashed are the bytes run (the file changing after the check changes nothing now).

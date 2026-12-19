@@ -605,7 +605,7 @@ void MicroStroke::dab(Mesh& m, const BVH& bvh, BrushType type, const glm::vec3& 
                 const uint32_t t = cand_[ci];
                 T.set(m, t, n);
                 const int16_t* g = mm.disp.data() + size_t(t) * S;
-                float D[3];
+                float D[3]{};
                 if (facingOn) gn.fill(T, g, mm.step, n, planeStride), cornerSurface(t, D);
                 for (uint32_t j = 0; j <= n; j += planeStride)
                     for (uint32_t i = 0; i + j <= n; i += planeStride) {
@@ -650,7 +650,7 @@ void MicroStroke::dab(Mesh& m, const BVH& bvh, BrushType type, const glm::vec3& 
         std::function<float(uint32_t, const float*, const glm::vec3&, float)> facingTile;
         if (facingOn)
             facingTile = [&](uint32_t t, const float* w, const glm::vec3& nn, float) {
-                float D[3];
+                float D[3]{};
                 cornerSurface(t, D);
                 return facingAt(nn, D[0] * w[0] + D[1] * w[1] + D[2] * w[2]);
             };
@@ -709,7 +709,7 @@ void MicroStroke::dab(Mesh& m, const BVH& bvh, BrushType type, const glm::vec3& 
             uint8_t* mk = mm.hasMask() ? mm.mask.data() + size_t(t) * S : nullptr;
             const float* bf = !maskBrush && baseFreedom(m, t, n, baseFree) ? baseFree.data() : nullptr;
             if (readsNeighbours && !maskBrush) before.assign(g, g + S); // Jacobi: neighbours as they were
-            float D[3];
+            float D[3]{};
             if (facingOn) gn.fill(T, g, mm.step, n, stride), cornerSurface(t, D); // (before this triangle's writes)
             const int16_t* old = !maskBrush && type == BrushType::Layer ? oldDisp_.data() + size_t(tileOf_[t] - 1) * S : nullptr;
             coarse.assign(size_t(cm + 1) * (cm + 2) / 2, 0.0f);

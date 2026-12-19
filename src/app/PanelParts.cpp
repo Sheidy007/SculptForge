@@ -972,7 +972,7 @@ void App::drawPartsContents() {
             ImGui::EndDisabled();
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayNormal))
                 ImGui::SetTooltip("%s", tr(tip));
-                ui::PinControl(label);
+            ui::PinControl(label);
         };
         splitButton("Hidden##part_split", "part_split_hidden", doc_.mesh.hasHidden(),
                     "Split hidden: the hidden triangles become a new Part");
@@ -1243,7 +1243,7 @@ void App::drawBooleanSection() {
     ImGui::BeginDisabled(taking < 2 || booleanMake_);
     if (ImGui::Button(tr("Make Boolean Mesh"), ImVec2(ImGui::GetContentRegionAvail().x - optW - style.ItemSpacing.x, 0)))
         runCommand("make_boolean_mesh", booleanArgs());
-        ui::PinControl("Make Boolean Mesh");
+    ui::PinControl("Make Boolean Mesh");
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayNormal)) {
         if (taking < 2)

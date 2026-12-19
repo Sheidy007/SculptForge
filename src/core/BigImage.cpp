@@ -769,11 +769,10 @@ struct BigPngWriter::Impl {
     void putCode(uint32_t code, int len) { put(reverseBits(code, len), len); }
     void literal(int sym) { putCode(litCode[size_t(sym)], litLen[size_t(sym)]); }
     void writeChunk(const char* type, const uint8_t* data, size_t n) {
+        if (n > 0x7fffffffu || (n && !data)) { failed = true; return; }
         uint8_t h[8] = {uint8_t(n >> 24), uint8_t(n >> 16), uint8_t(n >> 8), uint8_t(n), uint8_t(type[0]), uint8_t(type[1]), uint8_t(type[2]), uint8_t(type[3])};
-        std::vector<uint8_t> td(4 + n);
-        std::memcpy(td.data(), type, 4);
-        if (n) std::memcpy(td.data() + 4, data, n);
-        const uint32_t crc = crc32Update(0, td.data(), td.size());
+        uint32_t crc = crc32Update(0, h + 4, 4);
+        if (n) crc = crc32Update(crc, data, n);
         uint8_t c[4] = {uint8_t(crc >> 24), uint8_t(crc >> 16), uint8_t(crc >> 8), uint8_t(crc)};
         if (sink) {
             sink->insert(sink->end(), h, h + 8);

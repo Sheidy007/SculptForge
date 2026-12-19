@@ -144,7 +144,7 @@ struct SubdivLevel {
     bool stale = false;
     // Sharpness of the edges this level is made from (null = none): the level below's creases and what is left
     // of the creases further down (s - 1 per level). Follows from the levels; not saved.
-    std::shared_ptr<const EdgeSharpness> sharp;
+    std::shared_ptr<const EdgeSharpness> sharp{};
     size_t triangleCount() const { return topo && topo->generated ? topo->fineTriangles : data->triangleCount(); }
 };
 

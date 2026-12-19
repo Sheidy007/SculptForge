@@ -32,9 +32,9 @@ public:
     bool poll(Sample& out);
 
 private:
-    void* lib_ = nullptr;
+    [[maybe_unused]] void* lib_ = nullptr;
     void* ctx_ = nullptr;
-    long pressureMax_ = 1023;
+    [[maybe_unused]] long pressureMax_ = 1023;
 };
 
 } // namespace sf

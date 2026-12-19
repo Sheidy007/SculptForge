@@ -389,7 +389,7 @@ void App::drawSupportUi() {
         }
     }
 #endif
-    const float s = uiScale_;
+    [[maybe_unused]] const float s = uiScale_;
     const CanvasRect c = canvasRect();
     // The small membership card (PanelSupportCard.cpp): the sculpting moment, and the card once the frame is calm.
     // (Here, not in tickProject: this runs every frame, UI tests included.)

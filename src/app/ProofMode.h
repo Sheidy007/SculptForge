@@ -25,8 +25,8 @@ struct ProofMeshSize {
     double bytesPerTriangle = 150; // memory the run needs per triangle (mesh, BVH, levels, GPU buffers, history)
     // A scene that can fail to build (a scene pack's files): when set it is used instead of `build`; false skips the scene
     // with the reason, so a damaged pack never produces a result.
-    std::function<bool(Mesh& out, std::string& error)> tryBuild;
-    std::string tier;              // a scene pack's "floor" / "standard" / "high" label, written to the result's run
+    std::function<bool(Mesh& out, std::string& error)> tryBuild{};
+    std::string tier{};              // a scene pack's "floor" / "standard" / "high" label, written to the result's run
 };
 
 // The default sizes: 5M, 20M and 33M always; 100M when the free memory holds it with room to spare.

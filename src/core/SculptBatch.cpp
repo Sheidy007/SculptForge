@@ -327,7 +327,7 @@ void Sculptor::flushBatch(Mesh& mesh, BVH& bvh) {
             for (size_t i = b; i < e; ++i) {
                 const uint32_t v = g.verts[i];
                 const glm::vec3 x0 = pos[v];
-                glm::vec3 x = x0, t1, t2;
+                glm::vec3 x = x0, t1(0.0f), t2(0.0f);
                 bool reached = false;
                 for (const PlaneKernel* k : ks) {
                     if (!reached) { // (the first dab that reaches it: its cavity term from before, its tangents)

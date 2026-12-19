@@ -78,7 +78,7 @@ struct StencilView {
     const Stencil* stencil = nullptr;
     glm::mat4 viewProj{1.0f};
     float canvasAspect = 1.0f;
-    SymCopy copy; // identity: the stroke itself
+    SymCopy copy{}; // identity: the stroke itself
     float spacing = 0.0f; // how many image pixels apart the dab's vertices show (0: read point by point)
 
     // Sets `spacing` for a dab of `radius` at `center` holding `vertices` vertices: its circle on screen shared out

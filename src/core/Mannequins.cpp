@@ -28,12 +28,6 @@ using glm::vec3;
 
 namespace {
 
-std::string lowerAscii(std::string_view s) {
-    std::string out(s);
-    for (char& c : out) c = char(std::tolower(static_cast<unsigned char>(c)));
-    return out;
-}
-
 // Lower-case letters and digits only: "T-pose" and "t pose" both read "tpose".
 std::string squashed(std::string_view s) {
     std::string out;
