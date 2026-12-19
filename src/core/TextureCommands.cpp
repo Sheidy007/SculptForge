@@ -7,6 +7,7 @@
 #include "core/VertexPaint.h"
 #include "core/Texture.h"
 #include "core/TextureTransfer.h"
+#include "core/TextureProjection.h"
 #include "core/Undo.h"
 
 #include <algorithm>
@@ -110,14 +111,6 @@ CommandResult projectTexture(Document& doc, const Args& a) {
         !why.empty()) return {false, why};
 
     const std::string view = argString(a, "view", "front");
-    glm::vec3 eye(0, 0, 1), up(0, 1, 0);
-    if (view == "back") eye = glm::vec3(0, 0, -1);
-    else if (view == "right") eye = glm::vec3(1, 0, 0);
-    else if (view == "left") eye = glm::vec3(-1, 0, 0);
-    else if (view == "top") { eye = glm::vec3(0, 1, 0); up = glm::vec3(0, 0, -1); }
-    else if (view == "bottom") { eye = glm::vec3(0, -1, 0); up = glm::vec3(0, 0, 1); }
-    else if (view != "front") return {false, "Use front, back, left, right, top or bottom"};
-    const glm::vec3 right = glm::cross(up, eye);
     const double margin = argNumber(a, "margin", 0.0), opacity = argNumber(a, "opacity", 1.0);
     const double feather = argNumber(a, "feather", 0.2);
     if (!std::isfinite(margin) || margin < 0.0 || margin > 0.5 ||
@@ -143,18 +136,8 @@ CommandResult projectTexture(Document& doc, const Args& a) {
     if (!Image::decode(bytes.data(), bytes.size(), image, err)) return {false, err};
     std::vector<unsigned char>().swap(bytes);
 
-    const AABB bounds = m.bounds();
-    if (!bounds.valid()) return {false, "No valid mesh bounds"};
-    const glm::vec3 extent = bounds.extent(), center = bounds.center();
-    const float diag = glm::length(extent);
-    const float across = glm::dot(extent, glm::abs(right)), vertical = glm::dot(extent, glm::abs(up));
-    if (!std::isfinite(diag) || diag <= 0.0f || across <= 0.0f || vertical <= 0.0f)
-        return {false, "Degenerate projection bounds"};
-    const float frameH = std::max(vertical, across / image.aspect()) * float(1.0 + 2.0 * margin);
-    const float frameW = frameH * image.aspect();
-    if (!std::isfinite(frameW) || !std::isfinite(frameH) || frameW <= 0.0f || frameH <= 0.0f)
-        return {false, "Invalid projection frame"};
-    const float rayDistance = diag * 1.5f, eps = std::max(diag * 1e-5f, 1e-8f);
+    TextureProjectionFrame frame;
+    if (!textureProjectionFrame(m, view, image.aspect(), margin, frame, err)) return {false, err};
 
     // Use a temporary UV coverage map and layer. The document is unchanged if
     // no texels are visible, the image is transparent or validation fails.
@@ -174,7 +157,7 @@ CommandResult projectTexture(Document& doc, const Args& a) {
             masks = glm::vec3(m.maskAt(t.x), m.maskAt(t.y), m.maskAt(t.z));
             const glm::vec3 n = glm::cross(p1 - p0, p2 - p0);
             const float length = glm::length(n);
-            const float facing = length > 0.0f ? glm::dot(n, eye) / length : 0.0f;
+            const float facing = length > 0.0f ? glm::dot(n, frame.eye) / length : 0.0f;
             faceWeight = facing <= 0.001f ? 0.0f : feather > 0.0
                 ? std::clamp(facing / float(feather), 0.0f, 1.0f) : 1.0f;
         }
@@ -182,9 +165,8 @@ CommandResult projectTexture(Document& doc, const Args& a) {
             std::clamp(1.0f - glm::dot(masks, glm::vec3(b0, b1, b2)), 0.0f, 1.0f);
         if (weight <= 0.0f) return;
         const glm::vec3 p = p0 * b0 + p1 * b1 + p2 * b2;
-        const glm::vec3 q = p - center;
-        const float u = 0.5f + glm::dot(q, right) / frameW;
-        const float v = 0.5f - glm::dot(q, up) / frameH;
+        const glm::vec2 uv = frame.uv(p);
+        const float u = uv.x, v = uv.y;
         if (!(u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f)) return;
         const glm::vec4 c = projectionSample(image, u, v);
         const int alpha = int(std::lround(std::clamp(c.a * weight, 0.0f, 255.0f)));
@@ -192,8 +174,8 @@ CommandResult projectTexture(Document& doc, const Args& a) {
         // A forward-facing triangle may still be behind another one. Compare
         // the first orthographic BVH hit to the texel's actual surface point.
         RayHit hit;
-        if (!doc.bvh.raycast(m, p + eye * rayDistance, -eye, hit) ||
-            std::abs(hit.t - rayDistance) > eps) return;
+        if (!doc.bvh.raycast(m, p + frame.eye * frame.rayDistance, -frame.eye, hit) ||
+            std::abs(hit.t - frame.rayDistance) > frame.epsilon) return;
         uint8_t* dst = &pixels[(size_t(y) * size_t(w) + size_t(x)) * 4];
         for (int ch = 0; ch < 3; ++ch) dst[ch] = uint8_t(std::lround(std::clamp(c[ch], 0.0f, 255.0f)));
         dst[3] = uint8_t(alpha);
