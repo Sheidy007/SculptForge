@@ -61,7 +61,10 @@ jobs:
           "$tools/zipalign" -c -P 16 4 "$unsigned"
           "$tools/apksigner" sign --key "$keydir/public-test.pk8" --cert "$keydir/public-test.x509.pem" --out "$apk" "$unsigned"
           "$tools/apksigner" verify --verbose --print-certs "$apk" | tee signature.txt
-          grep -Fx 'Signer #1 certificate SHA-256 digest: 767a20a1ea01fd681003d3e6a6116bbc7be0a7c624b2c99a1f263ab57c3bce44' signature.txt
+          grep -Fx 'Number of signers: 1' signature.txt
+          # Build Tools can label the same signer "Signer #1" or "V3.0 Signer".
+          digests="$(sed -nE 's/^.*[Ss]igner[^:]*:?[[:space:]]*certificate SHA-256 digest: ([0-9a-f]{64})$/\1/p' signature.txt | sort -u)"
+          test "$digests" = '767a20a1ea01fd681003d3e6a6116bbc7be0a7c624b2c99a1f263ab57c3bce44'
           rm "$unsigned"
           printf '%s\n' "$apk" > apk-path.txt
       - name: Verify APK manifest and signature
