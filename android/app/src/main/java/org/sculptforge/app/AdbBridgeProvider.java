@@ -27,7 +27,7 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.net.SocketTimeoutException;
+import java.util.concurrent.TimeUnit;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -41,8 +41,7 @@ public final class AdbBridgeProvider extends ContentProvider {
     private static final int MAX_REPLY = 64 * 1024 * 1024;
     private static final int MAX_IMAGE_REPLY = 12 * 1024 * 1024;
     private static final int POLL_CHUNK = 6144;
-    private static final int SOCKET_TICK_MS = 250;
-    private static final long REPLY_TIMEOUT_MS = 65000;
+    private static final long REPLY_TIMEOUT_MS = 120000;
     private static final long MAX_UPLOAD = 32L * 1024 * 1024;
     private static final int MAX_UPLOADS = 8;
     private Session session;
@@ -69,7 +68,10 @@ public final class AdbBridgeProvider extends ContentProvider {
         final OutputStream output;
         final AtomicBoolean reading = new AtomicBoolean(false);
         final ArrayBlockingQueue<byte[]> pending = new ArrayBlockingQueue<>(1);
-        final Thread writer;
+        final Thread writer, reader;
+        final ArrayBlockingQueue<byte[]> replies = new ArrayBlockingQueue<>(2);
+        byte[] currentReply;
+        int offset;
         volatile boolean closed;
         volatile String imageInfo = "";
 
@@ -88,14 +90,54 @@ public final class AdbBridgeProvider extends ContentProvider {
                     close();
                 }
             }, "sf-adb-write");
+            reader = new Thread(() -> {
+                try {
+                    // A single blocking socket reader. Android may report EAGAIN
+                    // as IOException, rather than SocketTimeoutException.
+                    // Never use SO_RCVTIMEO as a protocol polling mechanism.
+                    ByteArrayOutputStream line = new ByteArrayOutputStream();
+                    byte[] buf = new byte[16384];
+                    while (!closed) {
+                        int n = input.read(buf);
+                        if (n < 0) break;
+                        int start = 0;
+                        for (int i = 0; i < n; ++i) {
+                            if (buf[i] != 10) continue;
+                            if ((long) line.size() + i - start + 1 > MAX_REPLY + 1L)
+                                throw new IOException("reply too large");
+                            line.write(buf, start, i - start + 1);
+                            replies.put(line.toByteArray());
+                            line.reset();
+                            start = i + 1;
+                        }
+                        if ((long) line.size() + n - start > MAX_REPLY)
+                            throw new IOException("reply too large");
+                        line.write(buf, start, n - start);
+                    }
+                } catch (IOException | InterruptedException ignored) {
+                } finally { close(); }
+            }, "sf-adb-read");
             writer.setDaemon(true);
+            reader.setDaemon(true);
             writer.start();
+            reader.start();
         }
+
+        byte[] awaitReply(long timeout) throws InterruptedException {
+            if (currentReply == null) {
+                currentReply = replies.poll(timeout, TimeUnit.MILLISECONDS);
+                offset = 0;
+            }
+            return currentReply;
+        }
+
+        void consumed() { currentReply = null; offset = 0; }
 
         void close() {
             closed = true;
             pending.clear();
             writer.interrupt();
+            reader.interrupt();
             try { socket.close(); } catch (IOException ignored) {}
         }
     }
@@ -139,7 +181,7 @@ public final class AdbBridgeProvider extends ContentProvider {
             try {
                 socket.connect(new LocalSocketAddress(endpoint.getAbsolutePath(),
                         LocalSocketAddress.Namespace.FILESYSTEM));
-                socket.setSoTimeout(SOCKET_TICK_MS);
+                socket.setSoTimeout(0);
                 session = new Session(socket);
                 return result("open", null);
             } catch (IOException e) {
@@ -150,7 +192,7 @@ public final class AdbBridgeProvider extends ContentProvider {
         Session s = session;
         if (s == null || s.closed) return result("error", "open a session first");
         if ("last_image_info".equals(method)) return result("ok", s.imageInfo);
-        if ("send".equals(method)) {
+        if ("send".equals(method) || "exchange".equals(method)) {
             if (arg == null || arg.length() > ((MAX_REQUEST + 2) / 3) * 4)
                 return result("error", "request missing or too large");
             final byte[] request;
@@ -165,27 +207,30 @@ public final class AdbBridgeProvider extends ContentProvider {
             framed[framed.length - 1] = 10;
             if (!s.pending.offer(framed)) return result("busy", "write queue full; request not accepted");
             s.imageInfo = "";
+            if ("exchange".equals(method)) return pollReply(s, 1500);
             return result("queued", null);
         }
-        if ("poll".equals(method)) {
-            if (!s.reading.compareAndSet(false, true)) return result("busy", "reader active");
-            try {
-                byte[] data = new byte[POLL_CHUNK];
-                int n = s.input.read(data);
-                if (n < 0) { s.close(); return result("eof", null); }
-                Bundle b = result("data", null);
-                b.putString("data", Base64.encodeToString(data, 0, n, Base64.NO_WRAP));
-                return b;
-            } catch (SocketTimeoutException e) {
-                return result("waiting", null);
-            } catch (IOException e) {
-                s.close();
-                return result("error", e.getMessage());
-            } finally {
-                s.reading.set(false);
-            }
-        }
+        if ("poll".equals(method)) return pollReply(s, 250);
         return result("error", "unknown method");
+    }
+
+    // A timeout is a normal pending result, never a reason to close the session.
+    private static Bundle pollReply(Session s, long timeout) {
+        if (!s.reading.compareAndSet(false, true)) return result("busy", "reader active");
+        try {
+            byte[] line = s.awaitReply(timeout);
+            if (line == null) return result(s.closed ? "eof" : "waiting", null);
+            int n = Math.min(POLL_CHUNK, line.length - s.offset);
+            Bundle b = result("data", null);
+            b.putString("data", Base64.encodeToString(line, s.offset, n, Base64.NO_WRAP));
+            s.offset += n;
+            b.putBoolean("complete", s.offset == line.length);
+            if (s.offset == line.length) s.consumed();
+            return b;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return result("waiting", "interrupted; do not resend");
+        } finally { s.reading.set(false); }
     }
 
     // Streams exactly one reply line (including LF), without Binder's small
@@ -211,45 +256,23 @@ public final class AdbBridgeProvider extends ContentProvider {
         }
         Thread reader = new Thread(() -> {
             ParcelFileDescriptor write = pipe[1];
-            boolean completeLine = false;
             try {
+                byte[] line = s.awaitReply(REPLY_TIMEOUT_MS);
+                if (line == null) throw new IOException("reply pending; poll again, do not resend");
+                if (imageOnly && s.offset != 0) throw new IOException("image reply already partially read");
+                if (imageOnly && line.length > MAX_IMAGE_REPLY) throw new IOException("image reply too large");
+                // Preserve the complete reply if the consumer goes away. A
+                // later read retrieves the result, not a repeated sculpt edit.
+                byte[] png = imageOnly ? pngFromReply(line, s) : null;
                 OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(write);
-                ByteArrayOutputStream json = imageOnly ? new ByteArrayOutputStream() : null;
-                byte[] buffer = new byte[8192];
-                int n = 0;
-                long total = 0;
-                long deadline = SystemClock.elapsedRealtime() + REPLY_TIMEOUT_MS;
-                while (!s.closed) {
-                    if (SystemClock.elapsedRealtime() >= deadline)
-                        throw new IOException("reply timeout; check scene before retrying");
-                    int b;
-                    try { b = s.input.read(); }
-                    catch (SocketTimeoutException e) { continue; }
-                    if (b < 0) throw new IOException("connection closed before reply");
-                    if (++total > (imageOnly ? MAX_IMAGE_REPLY : MAX_REPLY) + 1L) throw new IOException("reply too large");
-                    buffer[n++] = (byte) b;
-                    if (n == buffer.length || b == 10) {
-                        if (imageOnly) json.write(buffer, 0, n);
-                        else out.write(buffer, 0, n);
-                        n = 0;
-                    }
-                    if (b == 10) {
-                        completeLine = true;
-                        if (imageOnly) out.write(pngFromReply(json.toByteArray(), s));
-                        out.close();
-                        return;
-                    }
-                }
-                throw new IOException("session closed");
-            } catch (IOException e) {
-                // A partially consumed line cannot be retried safely. A complete
-                // non-image error reply, however, need not tear down pairing.
-                if (!completeLine) s.close();
+                if (imageOnly) out.write(png);
+                else out.write(line, s.offset, line.length - s.offset);
+                out.close();
+                s.consumed();
+            } catch (IOException | InterruptedException e) {
                 try { write.closeWithError(String.valueOf(e.getMessage())); }
                 catch (IOException ignored) {}
-            } finally {
-                s.reading.set(false);
-            }
+            } finally { s.reading.set(false); }
         }, "sf-adb-reply");
         reader.setDaemon(true);
         reader.start();

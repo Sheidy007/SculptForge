@@ -53,6 +53,8 @@ std::vector<glm::vec3> samplePath(const std::vector<glm::vec3>& points, bool cur
     std::vector<glm::vec3> out;
     if (points.empty()) return out;
     if (points.size() == 1 || step <= 0.0f) return {points.front()};
+    if (!std::isfinite(step) || points.size() > 4096) return {};
+    constexpr size_t maxDabs = 16384;
 
     // Dense polyline first (a centripetal-free uniform Catmull-Rom is plenty for hand-placed points).
     std::vector<glm::vec3> line;
@@ -76,7 +78,9 @@ std::vector<glm::vec3> samplePath(const std::vector<glm::vec3>& points, bool cur
         const float len = glm::length(b - a);
         float at = step - carry;
         while (at <= len) {
+            if (out.size() >= maxDabs || !std::isfinite(len) || len <= 0) return {};
             out.push_back(a + (b - a) * (at / len));
+            if (!(at + step > at)) return {};
             at += step;
         }
         carry = len - (at - step);
@@ -107,7 +111,11 @@ int strokePath(Document& doc, const BrushRecipe* recipe, BrushType type, const P
     const float diag = std::max(glm::length(box.extent()), 1e-4f);
     const float radius = stroke.radius > 0.0f ? stroke.radius : diag * 0.04f;
     const float spacing = std::max(stroke.spacing >= 0.0f ? stroke.spacing : recipe ? recipe->spacing : 0.15f, 0.02f);
-    const std::vector<glm::vec3> samples = samplePath(stroke.points, stroke.curve, radius * spacing);
+    std::vector<glm::vec3> samples = samplePath(stroke.points, stroke.curve, radius * spacing);
+    if (samples.empty()) { error = "Stroke exceeds sampling budget"; return -1; }
+    // Grab-style brushes must reach the exact supplied end even for a short drag.
+    if (!recipe && (type == BrushType::Move || type == BrushType::Tendril || type == BrushType::KelvinGrab || type == BrushType::KelvinSnake) &&
+        glm::length(samples.back() - stroke.points.back()) > 1e-7f) samples.push_back(stroke.points.back());
 
     // Screen axes of the projection: jitter scatters in them, alphas point "up" along `up`.
     const glm::vec3 helper = std::abs(view.y) > 0.9f ? glm::vec3(0.0f, 0.0f, -1.0f) : glm::vec3(0.0f, 1.0f, 0.0f);

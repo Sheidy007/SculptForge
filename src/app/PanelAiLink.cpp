@@ -27,6 +27,7 @@
 #include "cli/McpTools.h"
 #include "core/AuditLog.h"
 #include "core/DetailPass.h"
+#include "core/PathStroke.h"
 #include "core/TextureProjection.h"
 #include "core/ManagedPolicy.h"
 #include "link/AiLink.h"
@@ -41,6 +42,7 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <deque>
 #include <optional>
 #include <set>
@@ -71,6 +73,7 @@ std::string activityLabel(const link::AiLinkCall& call) {
         return std::string(tr("Updating topology")) + ": " + n;
     if (n == "view_set") return std::string(tr("Checking view")) + ": " + argString(call.args, "preset", n);
     if (n == "reference_compare") return tr("Comparing with reference");
+    if (n == "stroke_sequence") return tr("Sculpting");
     if (n == "viewport_image" || n == "view_closeup" || n == "view_turntable") return tr("Inspecting model");
     if (n == "texture_project") return tr("Projecting texture");
     return n;
@@ -192,6 +195,15 @@ struct App::AiLinkState {
         std::chrono::steady_clock::time_point start;
     };
     std::optional<Running> running;
+    struct Sequence {
+        Json id;
+        std::vector<Args> strokes;
+        size_t next = 0;
+        uint32_t part = 0;
+        std::string result;
+        double nextAt = 0.0;
+    };
+    std::optional<Sequence> sequence;
     std::optional<link::AiLinkCall> queued; // one frame to display the next real operation before executing
     std::string activity;
     bool activityError = false;
@@ -398,6 +410,7 @@ void App::pollAiLink() {
             s.closing = false;
             s.running.reset();
             s.queued.reset();
+            s.sequence.reset();
             s.activity.clear();
             s.activityError = false;
             s.session->policy.projectDir = macroProjectDir();
@@ -422,6 +435,7 @@ void App::pollAiLink() {
             s.confirm.reset();
             s.running.reset();
             s.queued.reset();
+            s.sequence.reset();
             s.activity.clear();
             s.activityError = false;
             s.approving = false;
@@ -450,6 +464,53 @@ void App::pollAiLink() {
         if (aiPresentationMode()) { redrawIn(0.0); return; }
     }
     if (s.session->authorizedLocal() && commandRunning() && !s.running) return; // do not overlap a job surviving a reconnect
+    if (s.sequence) {
+        auto& seq = *s.sequence;
+        if (seconds() < seq.nextAt) { redrawIn(std::max(0.0, seq.nextAt - seconds())); return; }
+        if (activePartInfoId() != seq.part || !policyAllowsTool(commands_.find("stroke"), "stroke") ||
+            (audit::required() && !audit::writable())) {
+            s.send(link::AiLinkSession::resultReply(seq.id, false, "Sequence stopped: active Part or policy changed"));
+            s.sequence.reset();
+            s.activityError = true;
+            return;
+        }
+        if (seq.next == seq.strokes.size()) {
+            // The last stroke has had its own frame. Capture the updated geometry
+            // in the current view, instead of another cloud round trip.
+            bool ok = true;
+            syncScene();
+            Json result = aiLiveTool("viewport_image", Args{{"size", 640.0}}, ok);
+            Json note = Json::object();
+            note.set("type", "text");
+            note.set("text", seq.result);
+            result.push(std::move(note));
+            s.send(link::AiLinkSession::contentReply(seq.id, std::move(result), !ok));
+            s.sequence.reset();
+            s.activityError = !ok;
+            redrawIn(0.0);
+            return;
+        }
+        const Args& args = seq.strokes[seq.next];
+        s.activity = std::string(tr("Sculpting")) + " " + std::to_string(seq.next + 1) + "/" + std::to_string(seq.strokes.size()) + ": " + argString(args, "brush", "Brush");
+        const auto start = std::chrono::steady_clock::now();
+        const auto before = doc_.undo.undoCount();
+        const auto revision = doc_.undo.revision();
+        runCommand("stroke", args);
+        labelAiUndo(seq.part, before, revision);
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+        auditLive(s.session->client(), "stroke", args, lastCommandOk_, status_, int64_t(ms));
+        seq.result += std::to_string(seq.next + 1) + ": " + status_ + " (" + std::to_string(ms) + " ms)\n";
+        if (!lastCommandOk_ || commandRunning()) {
+            s.send(link::AiLinkSession::resultReply(seq.id, false, "Sequence stopped after " + std::to_string(seq.next) + " completed strokes. " + seq.result));
+            s.sequence.reset();
+            s.activityError = true;
+        } else {
+            ++seq.next;
+            seq.nextAt = seconds() + 0.18; // visible result before the next stroke
+        }
+        redrawIn(0.0);
+        return;
+    }
     if (s.queued && !s.confirm && !s.running) {
         auto call = std::move(*s.queued);
         s.queued.reset();
@@ -458,7 +519,7 @@ void App::pollAiLink() {
         return;
     }
     // One message at a time; none while a dialog waits for the user or a command works on a worker.
-    while (!s.waiting.empty() && !s.confirm && !s.running && !s.queued && s.session && s.session->state() != link::AiLinkSession::State::Closed) {
+    while (!s.waiting.empty() && !s.confirm && !s.running && !s.queued && !s.sequence && s.session && s.session->state() != link::AiLinkSession::State::Closed) {
         const bool wasPairing = s.session->state() == link::AiLinkSession::State::Pairing;
         const bool wasHello = s.session->state() == link::AiLinkSession::State::Hello;
         const std::string line = std::move(s.waiting.front());
@@ -591,6 +652,48 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
     const auto elapsedMs = [&] {
         return int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
     };
+    if (call.name == "stroke_sequence") {
+        auto reject = [&](const std::string& reason) {
+            s.activityError = true;
+            s.send(link::AiLinkSession::resultReply(call.id, false, reason));
+        };
+        if (!s.session->authorizedLocal() || !policyAllowsTool(commands_.find("stroke"), "stroke")) {
+            reject("Stroke sequence requires authorized local AI Live and sculpt permission");
+            return;
+        }
+        Json list;
+        std::string err;
+        const Command* cmd = commands_.find("stroke");
+        if (!cmd || !Json::parseStrict(argString(call.args, "strokes"), list, err) || !list.isArray() || list.size() < 1 || list.size() > 16) {
+            reject("Expected 1..16 native stroke argument objects"); return;
+        }
+        AiLinkState::Sequence seq;
+        seq.id = call.id;
+        seq.part = activePartInfoId();
+        for (const Json& item : list.items()) {
+            Args args;
+            if (!item.isObject() || !link::jsonToArgs(item, args)) { reject("Invalid stroke object"); return; }
+            for (const auto& [key, value] : item.members()) {
+                const auto spec = std::find_if(cmd->params.begin(), cmd->params.end(), [&](const ParamSpec& p) { return p.name == key; });
+                if (spec == cmd->params.end() ||
+                    (spec->type == ParamSpec::Type::String && !value.isString()) ||
+                    (spec->type == ParamSpec::Type::Bool && !value.isBool()) ||
+                    (spec->type == ParamSpec::Type::Number && (!value.isNumber() || !std::isfinite(value.asNumber())))) {
+                    reject("Unknown or invalid stroke parameter: " + key); return;
+                }
+            }
+            std::vector<glm::vec3> points;
+            if (!parsePathPoints(argString(args, "points"), points, err) || points.size() > 128) { reject("Expected 1..128 stroke points"); return; }
+            if (!args.contains("brush") || !args.contains("radius") || !(argNumber(args, "radius", 0) > 0.0)) {
+                reject("Each stroke needs explicit brush and positive radius"); return;
+            }
+            seq.strokes.push_back(std::move(args));
+        }
+        s.sequence = std::move(seq);
+        s.activity = std::string(tr("Sculpting")) + " 1/" + std::to_string(s.sequence->strokes.size());
+        redrawIn(0.0);
+        return;
+    }
     if (mcpIsLiveTool(call.name)) {
         bool ok = true;
         Json content = aiLiveTool(call.name, call.args, ok);
@@ -781,6 +884,47 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
             return doc_.bvh.raycast(mesh, origin, direction, hit);
         };
         if (name == "reference_compare") {
+            const bool all = argBool(args, "all", true);
+            struct PartRay {
+                const Mesh* mesh;
+                const BVH* bvh;
+                glm::mat4 world, inverse;
+                glm::vec3 dir;
+            };
+            std::vector<PartRay> parts;
+            const AABB scene = sceneBounds();
+            if (all) {
+                if (!scene.valid()) return fail("No visible geometry");
+                for (int i = 0; i < int(doc_.parts.size()); ++i) {
+                    const auto& part = doc_.parts[size_t(i)];
+                    const Mesh& pm = doc_.partMesh(i);
+                    if (!part.visible || !pm.triangleCount()) continue;
+                    const glm::mat4 inv = glm::inverse(part.transform);
+                    const glm::vec3 d = glm::mat3(inv) * -normal;
+                    if (glm::length(d) <= 1e-8f) continue;
+                    parts.push_back({&pm, &doc_.partBvh(i), part.transform, inv, glm::normalize(d)});
+                }
+                if (parts.empty()) return fail("No visible mesh Parts");
+            }
+            auto compareRay = [&](float u, float v, RayHit& hit) {
+                if (!all) return rayAt(u, v, hit);
+                const glm::vec3 p = worldAt(u, v);
+                const glm::vec3 dir = -normal;
+                const glm::vec3 origin = p - dir * (glm::dot(p - scene.center(), dir) + 2 * glm::length(scene.extent()));
+                float nearest = std::numeric_limits<float>::infinity();
+                for (const auto& part : parts) {
+                    RayHit h;
+                    const glm::vec3 local = glm::vec3(part.inverse * glm::vec4(origin, 1));
+                    if (!part.bvh->raycast(*part.mesh, local, part.dir, h)) continue;
+                    const glm::vec3 world = glm::vec3(part.world * glm::vec4(h.position, 1));
+                    const float distance = glm::dot(world - origin, dir);
+                    if (distance < 0 || distance >= nearest) continue;
+                    nearest = distance;
+                    hit = h;
+                    hit.normal = glm::normalize(glm::mat3(part.world) * h.normal);
+                }
+                return std::isfinite(nearest);
+            };
             const Image& target = *ref.image;
             if (!target.hasTransparency()) return fail("Silhouette comparison needs a transparent-background reference");
             const double requested = argNumber(args, "size", 384);
@@ -794,7 +938,7 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
             out.width = 3 * w; out.height = h;
             out.rgba.assign(size_t(out.width) * size_t(h) * 4, 255);
             size_t intersection = 0, missing = 0, extra = 0, targetCount = 0;
-            const glm::vec3 light = glm::normalize(-direction + glm::vec3(0.3f, 0.6f, 0.2f));
+            const glm::vec3 light = glm::normalize((all ? normal : -direction) + glm::vec3(0.3f, 0.6f, 0.2f));
             for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
                 const float u = (float(x) + 0.5f) / float(w), v = (float(y) + 0.5f) / float(h);
                 const int ix = std::clamp(int(u * target.width), 0, target.width - 1);
@@ -802,7 +946,7 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
                 const uint8_t* src = &target.rgba[(size_t(iy) * size_t(target.width) + size_t(ix)) * 4];
                 const bool expected = src[3] >= 128;
                 RayHit hit;
-                const bool actual = rayAt(u, v, hit);
+                const bool actual = compareRay(u, v, hit);
                 targetCount += expected;
                 intersection += expected && actual;
                 missing += expected && !actual;
@@ -822,7 +966,7 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
             const size_t united = intersection + missing + extra;
             const double iou = united ? double(intersection) / double(united) : 0.0;
             if (!image(out)) return fail("Cannot encode comparison");
-            text("Reference / current active geometry / error (green overlap, red missing, blue extra). Silhouette IoU " +
+            text(std::string(all ? "Reference / visible mesh Parts / error" : "Reference / active geometry / error") + " (green overlap, red missing, blue extra). Silhouette IoU " +
                  std::to_string(iou) + ", missing pixels " + std::to_string(missing) + ", extra pixels " +
                  std::to_string(extra) + ". Only this calibrated view; not a measure of anatomical or texture similarity.");
             return content;
@@ -1109,7 +1253,7 @@ void App::drawAiLink() {
                          ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove)) {
             exit = ImGui::Button(tr("Exit AI mode"), ImVec2(-1.0f, std::max(38.0f * sc, ImGui::GetFrameHeight())));
             ImGui::Separator();
-            const bool busy = bool(s.queued) || bool(s.running);
+            const bool busy = bool(s.queued) || bool(s.running) || bool(s.sequence);
             std::string message;
             if (s.confirm) message = std::string(tr("Waiting for approval")) + ": " + s.activity;
             else if (s.activityError) message = std::string(tr("AI operation failed")) + ": " + s.activity;

@@ -761,11 +761,15 @@ Json mcpLiveTools() {
                          {"elevation", schemaProp("number", "Degrees above the model (default 10).")},
                          {"size", schemaProp("number", "Each view's side in pixels (192-512, default 320).")}}));
     tools.push(viewCloseupTool()); // (one schema with the headless server: cli/McpTools.h)
+    tools.push(liveTool("stroke_sequence",
+        "Authorized local live mode only: run 1..16 native strokes on the active Part, one visible edit per frame, stop on error and return a final viewport PNG. No arbitrary commands. Each stroke is individually undoable.",
+        {{"strokes", schemaProp("string", "JSON array of native stroke argument objects, each with points, brush and radius.")}}));
     tools.push(liveTool("reference_compare",
-        "Compare the active geometry with a calibrated transparent scene reference. Returns a three-panel PNG "
+        "Compare visible mesh Parts (or the active Part with all=false) with a calibrated transparent scene reference. Returns a three-panel PNG "
         "(reference, clay geometry, silhouette errors) and IoU. Use the same fixed plane for successive edits. "
         "IoU measures outline only; inspect anatomical features visually too.",
         {{"index", schemaProp("number", "Scene reference index (default 0).")},
+         {"all", schemaProp("boolean", "Compare all visible mesh Parts (default true); excludes procedural instances and splats.")},
          {"size", schemaProp("number", "Long side of each panel 128..768 (default 384).")}}));
     tools.push(liveTool("stroke_reference",
         "Apply a real sculpt brush in the fixed coordinates of a calibrated scene reference. No UI clicks and "
@@ -852,7 +856,7 @@ bool mcpIsWindowCommand(const std::string& name) { return name == "viewport_shad
 
 bool mcpIsLiveTool(const std::string& name) {
     return name == "viewport_image" || name == "view_set" || name == "view_turntable" || name == "view_closeup" ||
-           name == "stroke_screen" || name == "texture_reference_image" || name == "reference_compare" || name == "stroke_reference";
+           name == "stroke_screen" || name == "stroke_sequence" || name == "texture_reference_image" || name == "reference_compare" || name == "stroke_reference";
 }
 
 } // namespace sf
