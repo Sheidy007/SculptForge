@@ -1,0 +1,38 @@
+name: Android MCP (manual)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Configure dependencies
+        run: |
+          sudo ./packaging/linux/apt-retry.sh update -qq
+          sudo ./packaging/linux/apt-retry.sh install -y -qq --no-install-recommends ninja-build
+          echo "JAVA_HOME=${JAVA_HOME_17_X64}" >> "$GITHUB_ENV"
+      - name: Build ARM64 member test APK with explicit ADB bridge
+        shell: bash
+        run: scripts/android-build.sh --members --adb-bridge --abi arm64-v8a --out build-android/mcp | tee apk-path.txt
+      - name: Verify APK manifest and signature
+        shell: bash
+        run: |
+          apk="$(tail -1 apk-path.txt)"
+          tools="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          "$tools/apksigner" verify "$apk"
+          "$tools/aapt2" dump xmltree --file AndroidManifest.xml "$apk" > manifest.txt
+          grep -F 'AdbBridgeProvider' manifest.txt
+          grep -F 'org.sculptforge.app.adbbridge' manifest.txt
+          grep -F 'android.permission.DUMP' manifest.txt
+          unzip -l "$apk" | grep -F 'lib/arm64-v8a/libmain.so'
+          sha256sum "$apk" > build-android/mcp/SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: sculptforge-android-mcp-arm64-v8a
+          path: |
+            build-android/mcp/*.apk
+            build-android/mcp/SHA256SUMS
+          retention-days: 14
