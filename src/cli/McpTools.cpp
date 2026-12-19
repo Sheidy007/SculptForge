@@ -761,6 +761,36 @@ Json mcpLiveTools() {
                          {"elevation", schemaProp("number", "Degrees above the model (default 10).")},
                          {"size", schemaProp("number", "Each view's side in pixels (192-512, default 320).")}}));
     tools.push(viewCloseupTool()); // (one schema with the headless server: cli/McpTools.h)
+    tools.push(liveTool("reference_compare",
+        "Compare the active geometry with a calibrated transparent scene reference. Returns a three-panel PNG "
+        "(reference, clay geometry, silhouette errors) and IoU. Use the same fixed plane for successive edits. "
+        "IoU measures outline only; inspect anatomical features visually too.",
+        {{"index", schemaProp("number", "Scene reference index (default 0).")},
+         {"size", schemaProp("number", "Long side of each panel 128..768 (default 384).")}}));
+    tools.push(liveTool("stroke_reference",
+        "Apply a real sculpt brush in the fixed coordinates of a calibrated scene reference. No UI clicks and "
+        "no generated replacement mesh. Use Move to shape silhouette, Clay/Inflate for mass, Crease/Pinch/Smooth "
+        "for secondary forms. A dry run checks supplied points without editing. One undoable stroke.",
+        {{"index", schemaProp("number", "Reference index (default 0).")},
+         {"points", schemaProp("string", "u,v u,v ... in 0..1 original reference-image coordinates (top-left origin).")},
+         {"brush", schemaProp("string", "Native brush or named brush preset.")},
+         {"radius", schemaProp("number", "Radius as fraction of calibrated reference height, 0.001..0.5 (default 0.04).")},
+         {"strength", schemaProp("number", "Strength 0..1.")},
+         {"pressure", schemaProp("number", "Start pressure 0..1.")},
+         {"pressure_end", schemaProp("number", "End pressure 0..1.")},
+         {"taper", schemaProp("number", "End/middle radius 0.1..1 for ordinary dabs.")},
+         {"strict", schemaProp("boolean", "Require all supplied samples to hit (default true); false for Move beyond the silhouette.")},
+         {"dry_run", schemaProp("boolean", "Check supplied sample hits; do not mutate.")},
+         {"surface_distance", schemaProp("boolean", "Constrain along connected surface.")},
+         {"visible_only", schemaProp("boolean", "Limit to visible surface.")},
+         {"contact_facing", schemaProp("boolean", "Restrict by picked surface normal.")},
+         {"facing_angle", schemaProp("number", "Contact normal angle 0..180 degrees.")},
+         {"alpha_angle", schemaProp("number", "Rotate alpha in degrees.")},
+         {"curve", schemaProp("boolean", "Curved path; false for straight segments.")},
+         {"spacing", schemaProp("number", "Dab spacing as radius fraction.")},
+         {"seed", schemaProp("number", "Deterministic brush jitter seed.")},
+         {"invert", schemaProp("boolean", "Invert the brush.")},
+         {"symmetry", schemaProp("string", "Mirror axes, e.g. x.")}}));
     tools.push(liveTool("texture_reference_image",
         "Transparent orthographic reference PNG of the active Part only, in the exact local frame used by "
         "texture_project. Generate or paint a matching reference externally, preserve framing, aspect, view "
@@ -822,7 +852,7 @@ bool mcpIsWindowCommand(const std::string& name) { return name == "viewport_shad
 
 bool mcpIsLiveTool(const std::string& name) {
     return name == "viewport_image" || name == "view_set" || name == "view_turntable" || name == "view_closeup" ||
-           name == "stroke_screen" || name == "texture_reference_image";
+           name == "stroke_screen" || name == "texture_reference_image" || name == "reference_compare" || name == "stroke_reference";
 }
 
 } // namespace sf
