@@ -9,36 +9,112 @@ concurrency:
   group: android-mcp-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Validate scripts, manifest and signing certificate
+        shell: bash
+        run: |
+          bash -n scripts/android-build.sh
+          bash -n signing/verify-local-test-cert.sh
+          bash signing/verify-local-test-cert.sh --self-test
+          python3 -c "import xml.etree.ElementTree as E; E.parse('android/app/src/main/AndroidManifest.xml')"
+          keydir="$(mktemp -d)"
+          trap 'rm -rf "$keydir"' EXIT
+          python3 signing/generate-local-public-test-key.py "$keydir" | grep -Fx 'Certificate SHA-256: 767a20a1ea01fd681003d3e6a6116bbc7be0a7c624b2c99a1f263ab57c3bce44'
   native-tests:
+    needs: preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_MAXSIZE: 1G
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Install native build dependencies
         run: |
           sudo ./packaging/linux/install-build-deps.sh
-          sudo ./packaging/linux/apt-retry.sh install -y -qq --no-install-recommends ninja-build
+          sudo ./packaging/linux/apt-retry.sh install -y -qq --no-install-recommends ccache ninja-build
+      - name: Restore linux compiler cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        continue-on-error: true
+        with:
+          path: .ccache
+          key: sf-mcp-linux-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: sf-mcp-linux-v1-
       - name: Configure core regression tests
-        run: cmake -S . -B build-mcp-tests -G Ninja -DCMAKE_BUILD_TYPE=Release -DSCULPTFORGE_BUILD_APP=ON -DSCULPTFORGE_BUILD_TESTS=ON -DSCULPTFORGE_USE_SYSTEM_SDL=OFF
+        run: cmake -S . -B build-mcp-tests -G Ninja -DCMAKE_BUILD_TYPE=Release -DSCULPTFORGE_BUILD_APP=ON -DSCULPTFORGE_BUILD_TESTS=ON -DSCULPTFORGE_USE_SYSTEM_SDL=OFF -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache
       - name: Compile native tests
         run: cmake --build build-mcp-tests --target sculptforge_tests --parallel 4
+      - name: Save linux compiler cache
+        if: always() && !cancelled()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        continue-on-error: true
+        with:
+          path: .ccache
+          key: sf-mcp-linux-v1-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Compiler cache statistics
+        if: always() && !cancelled()
+        run: ccache -s
       - name: Run targeted tests
         run: build-mcp-tests/sculptforge_tests texture_project_reference reference_agent_calibration_and_brush_controls ai_link_policy
   apk:
+    needs: preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_MAXSIZE: 1G
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Configure dependencies
         run: |
           sudo ./packaging/linux/apt-retry.sh update -qq
-          sudo ./packaging/linux/apt-retry.sh install -y -qq --no-install-recommends ninja-build
+          sudo ./packaging/linux/apt-retry.sh install -y -qq --no-install-recommends ccache ninja-build
           echo "JAVA_HOME=${JAVA_HOME_17_X64}" >> "$GITHUB_ENV"
+      - name: Restore arm64 compiler cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        continue-on-error: true
+        with:
+          path: .ccache
+          key: sf-mcp-arm64-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: sf-mcp-arm64-v1-
+      - name: Gradle dependencies
+        id: gradle-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        continue-on-error: true
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: sf-mcp-gradle-v1-${{ hashFiles('android/**/*.gradle', 'android/gradle.properties') }}
+          restore-keys: sf-mcp-gradle-v1-
       - name: Build ARM64 local fork APK with explicit ADB bridge
         shell: bash
         run: |
           set -o pipefail
           scripts/android-build.sh --local-fork --adb-bridge --unsigned --abi arm64-v8a --out build-android/mcp | tee apk-path.txt
+      - name: Save arm64 compiler cache
+        if: always() && !cancelled()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        continue-on-error: true
+        with:
+          path: .ccache
+          key: sf-mcp-arm64-v1-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Compiler cache statistics
+        if: always() && !cancelled()
+        run: ccache -s
+      - name: Save Gradle dependencies
+        if: always() && !cancelled() && steps.gradle-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        continue-on-error: true
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: sf-mcp-gradle-v1-${{ hashFiles('android/**/*.gradle', 'android/gradle.properties') }}
       - name: Verify local fork configuration
         shell: bash
         run: |
@@ -47,13 +123,41 @@ jobs:
           for option in SCULPTFORGE_MEMBER_SIGNIN SCULPTFORGE_STORE_BILLING SCULPTFORGE_STORE_GATE SCULPTFORGE_EXTERNAL_PAYMENT_LINKS SCULPTFORGE_ANDROID_UPDATE_CHECK; do
             grep -Fx "$option:BOOL=OFF" "$cache"
           done
-      - name: Sign local fork APK with dedicated reproducible public test key
+      - name: Stage unsigned APK and checksum
+        shell: bash
+        run: |
+          apk="$(tail -1 apk-path.txt)"
+          [[ "$apk" == build-android/mcp/*-local-unsigned.apk ]]
+          mkdir unsigned
+          cp "$apk" unsigned/
+          (cd unsigned && sha256sum *.apk > SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: sculptforge-android-mcp-unsigned-arm64-v8a
+          path: unsigned/
+          if-no-files-found: error
+          retention-days: 14
+  sign:
+    needs: apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: sculptforge-android-mcp-unsigned-arm64-v8a
+          path: unsigned
+      - name: Sign and verify retained unsigned APK
         shell: bash
         run: |
           set -euo pipefail
-          unsigned="$(tail -1 apk-path.txt)"
-          [[ "$unsigned" == build-android/mcp/*-unsigned.apk ]]
-          apk="${unsigned%-unsigned.apk}-test.apk"
+          (cd unsigned && sha256sum -c SHA256SUMS)
+          shopt -s nullglob
+          apks=(unsigned/*-local-unsigned.apk)
+          [[ "${#apks[@]}" == 1 ]]
+          unsigned="${apks[0]}"
+          mkdir -p build-android/mcp
+          apk="build-android/mcp/$(basename "${unsigned%-unsigned.apk}")-test.apk"
           tools="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
           keydir="$(mktemp -d)"
           trap 'rm -rf "$keydir"' EXIT
@@ -61,18 +165,7 @@ jobs:
           "$tools/zipalign" -c -P 16 4 "$unsigned"
           "$tools/apksigner" sign --key "$keydir/public-test.pk8" --cert "$keydir/public-test.x509.pem" --out "$apk" "$unsigned"
           "$tools/apksigner" verify --verbose --print-certs "$apk" | tee signature.txt
-          grep -Fx 'Number of signers: 1' signature.txt
-          # Build Tools can label the same signer "Signer #1" or "V3.0 Signer".
-          digests="$(sed -nE 's/^.*[Ss]igner[^:]*:?[[:space:]]*certificate SHA-256 digest: ([0-9a-f]{64})$/\1/p' signature.txt | sort -u)"
-          test "$digests" = '767a20a1ea01fd681003d3e6a6116bbc7be0a7c624b2c99a1f263ab57c3bce44'
-          rm "$unsigned"
-          printf '%s\n' "$apk" > apk-path.txt
-      - name: Verify APK manifest and signature
-        shell: bash
-        run: |
-          apk="$(tail -1 apk-path.txt)"
-          tools="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
-          "$tools/apksigner" verify "$apk"
+          bash signing/verify-local-test-cert.sh signature.txt
           "$tools/aapt2" dump xmltree --file AndroidManifest.xml "$apk" > manifest.txt
           grep -F 'AdbBridgeProvider' manifest.txt
           grep -F 'org.sculptforge.app.adbbridge' manifest.txt
@@ -86,4 +179,5 @@ jobs:
             build-android/mcp/*-local-test.apk
             signature.txt
             build-android/mcp/SHA256SUMS
+          if-no-files-found: error
           retention-days: 14
