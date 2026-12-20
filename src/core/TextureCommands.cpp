@@ -264,6 +264,18 @@ CommandResult projectTexture(Document& doc, const Args& a) {
         std::vector<workspace::Plane> refs;
         if (!workspace::planes(doc, a, refs, false) || refs.size() > 3 || !doc.activePartInfo().visible)
             return {false, "Select a visible Part and 1..3 calibrated scene images"};
+        if (argBool(a, "mirror_side", false)) {
+            // Orthographic side UVs depend only on Y,Z. Keep them and reverse the visibility ray.
+            auto it = std::find_if(refs.begin(), refs.end(), [](const auto& ref) {
+                return ref.r->plane == ReferencePlane::Side;
+            });
+            if (it == refs.end() || it->r->cameraDistance || it->r->yaw || it->r->pitch ||
+                std::any_of(it + 1, refs.end(), [](const auto& ref) { return ref.r->plane == ReferencePlane::Side; }))
+                return {false, "mirror_side requires exactly one orthographic, unrotated side reference"};
+            auto opposite = *it;
+            opposite.n = -opposite.n;
+            refs.push_back(opposite);
+        }
         const glm::mat4 world = doc.activePartInfo().transform;
         const glm::mat3 inv = glm::inverse(glm::mat3(world));
         const float distance = 2 * glm::length(m.bounds().extent());
@@ -695,6 +707,7 @@ void registerTextureCommands(CommandRegistry& reg) {
              "Bake calibrated scene images to a new UV layer with masks, self-occlusion and view-angle blending.",
              {{"indices", T::String, "Space-separated reference indices (1..3)", true},
               {"delight", T::Number, "Local light compensation 0..1. Start at 0.4 for uneven lighting.", false},
+              {"mirror_side", T::Bool, "Also project one unrotated orthographic side image from the opposite side in this layer.", false},
               {"balance", T::Bool, "Match exposure to the first image using bounded luminance gains.", false},
               {"size", T::String, "1024, 2048 or 4096 with available memory", false},
               {"layer", T::String, "Layer name", false},

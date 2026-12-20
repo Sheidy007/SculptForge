@@ -896,8 +896,9 @@ CommandRegistry::CommandRegistry() {
          "camera's plane give a screen-space stroke. Used for scripted detailing and brush preview renders.",
          {{"points", T::String,
            "World-space path: \"x,y,z x,y,z ...\" (or separated by '|'). One point stamps a single dab.", true},
+          {"color", T::String, "Paint only: optional stroke colour, e.g. #ab723c. Defaults to set_color.", false},
           {"brush", T::String,
-           "Custom brush (library name), built-in brush (Standard, Clay, Crease, Inflate, ...) or a detail preset "
+           "Paint for vertex colour only (front-facing, no sculpt visibility filters), custom brush (library name), built-in brush (Standard, Clay, Crease, Inflate, ...) or a detail preset "
            "(Detail Crease, Detail Wrinkle, Detail Pores, Detail Skin, Detail Scales, Detail Scar: its own brush, "
            "radius and strength, for fine detail on a dense mesh). Default: the active brush.",
            false},
@@ -978,6 +979,17 @@ CommandRegistry::CommandRegistry() {
              };
              const BrushRecipe* recipe = nullptr;
              BrushType type = BrushType::Standard;
+             if (lower(name) == "paint") {
+                 st.vertexPaint = true;
+                 st.color = doc.paintColor;
+                 if (a.contains("color") && !parseColor(argString(a, "color"), st.color))
+                     return {false, "Invalid Paint color"};
+                 int count = strokePath(doc, nullptr, BrushType::Standard, st, err);
+                 if (count < 0) return {false, err};
+                 if (!count) return {false, "No paintable vertices in reach"};
+                 return {true, "Paint: " + std::to_string(count) + " dabs"};
+             }
+             if (a.contains("color")) return {false, "Use brush=Paint for color"};
              if (detail) {
                  // Its alpha for this stroke only: the user's own comes back after.
                  BrushAlpha alpha;

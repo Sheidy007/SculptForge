@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/Micro.h"
 #include "core/PathStroke.h"
+#include "core/VertexPaint.h"
+#include "core/PaintLayer.h"
+#include "core/Texture.h"
 
 #include <algorithm>
 #include <cctype>
@@ -127,8 +130,22 @@ int strokePath(Document& doc, const BrushRecipe* recipe, BrushType type, const P
     const glm::vec3 up = stroke.alphaAngle == 0.0f ? screenUp
                                                    : screenUp * std::cos(stroke.alphaAngle) - right * std::sin(stroke.alphaAngle);
 
-    const std::string label = recipe ? recipe->name : brushLabel(type);
-    if (!doc.sculptor.beginStroke(mesh, label, doc.activeLayer)) {
+    if (stroke.vertexPaint) {
+        if (paintsTexture(mesh)) {
+            error = "Paint requires paint_target target=vertex";
+            return -1;
+        }
+        if (!paintLayerEditable(mesh, mesh.paintLayers.empty() ? -1 : mesh.activePaintLayer)) {
+            error = "Paint layer is locked or hidden";
+            return -1;
+        }
+        if (stroke.visibleOnly || stroke.surfaceDistance || stroke.contactFacing) {
+            error = "Paint uses front-facing vertices in the brush radius. Sculpt visibility filters are unsupported";
+            return -1;
+        }
+    }
+    const std::string label = stroke.vertexPaint ? "Paint" : recipe ? recipe->name : brushLabel(type);
+    if (!doc.sculptor.beginStroke(mesh, label, stroke.vertexPaint ? -1 : doc.activeLayer)) {
         error = "Active layer weight is 0 - raise it to sculpt into the layer";
         return -1;
     }
@@ -247,6 +264,11 @@ int strokePath(Document& doc, const BrushRecipe* recipe, BrushType type, const P
             p.strokeDelta = haveLast ? hit.position - last : glm::vec3(0.0f);
             last = hit.position;
             haveLast = true;
+            if (stroke.vertexPaint) {
+                p.frontFacesOnly = true;
+                if (paintDab(doc.sculptor, mesh, doc.bvh, p, stroke.color, stroke.symmetry)) ++dabs;
+                continue;
+            }
             if (recipe) doc.sculptor.dabRecipe(mesh, doc.bvh, *recipe, p, stroke.symmetry);
             else doc.sculptor.dab(mesh, doc.bvh, type, p, stroke.symmetry);
             ++dabs;

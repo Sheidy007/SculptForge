@@ -14,6 +14,7 @@
 #include "core/Commands.h"
 #include "core/Json.h"
 #include "core/Project.h"
+#include "core/Primitives.h"
 #include "core/ProjectFilm.h"
 #include "core/SculptWorkspace.h"
 #include "link/AiLink.h"
@@ -1119,6 +1120,27 @@ TEST(asset_separation) {
     CHECK(redoOnce(d) && d.partCount() == 6);
 }
 
+TEST(sculpt_review_forms_paint_stroke) {
+    CommandRegistry reg;
+    Document doc;
+    doc.setMesh(makePlane(40, 2.0f));
+    doc.mesh.ensureColors();
+    const auto original = doc.mesh.colors;
+    const auto positions = doc.mesh.positions;
+    const auto palette = doc.paintColor;
+    Args args = {{"points", std::string("0,0,0")}, {"view", std::string("0,-1,0")},
+                 {"brush", std::string("Paint")}, {"color", std::string("#ff0000")}, {"radius", .25}};
+    auto result = reg.execute(doc, "stroke", args);
+    if (!result.ok) fprintf(stderr, "%s\n", result.message.c_str());
+    CHECK(result.ok);
+    CHECK(doc.mesh.positions == positions && doc.paintColor == palette);
+    CHECK(doc.mesh.colors != original && doc.mesh.colors.front() == original.front());
+    CHECK(reg.execute(doc, "undo").ok);
+    CHECK(doc.mesh.colors == original);
+    args["color"] = std::string("invalid");
+    CHECK(!reg.execute(doc, "stroke", args).ok);
+}
+
 TEST(sculpt_review_forms_workspace) {
     CommandRegistry reg;
     Document d;
@@ -1164,7 +1186,9 @@ TEST(sculpt_review_forms_workspace) {
     CHECK(!reg.execute(d, "texture_views", {{"indices", std::string("0 1")}}).ok);
     d.mesh.mask.clear();
     CHECK(!reg.execute(d, "texture_views", {{"indices", std::string("0 1")}, {"delight", 2.}}).ok);
-    CHECK(reg.execute(d, "texture_views", {{"indices", std::string("0 1")}, {"delight", .5}, {"balance", true}}).ok);
+    CHECK(!reg.execute(d, "texture_views", {{"indices", std::string("0")}, {"mirror_side", true}}).ok);
+    CHECK(reg.execute(d, "texture_views", {{"indices", std::string("0 1")}, {"delight", .5}, {"balance", true}, {"mirror_side", true}}).ok);
+    CHECK(d.references.size() == 2 && d.references[1].yaw == 0);
     CHECK(d.mesh.texture != nullptr);
 }
 
@@ -1254,7 +1278,6 @@ TEST(sculpt_review_forms_camera_branch) {
     std::filesystem::remove(path);
 }
 
-#include "core/Primitives.h"
 TEST(sculpt_review_forms_quad_audit) {
     CommandRegistry reg;
     Document d;

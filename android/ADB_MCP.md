@@ -286,3 +286,8 @@ Use `place_parts {"names":"Guide|Coat","scale":0.94,"pivot":"0,0,0"}` to adjust
 a whole assembly without baking guide edits. All names are verified before
 any changes. Undo is per Part. Points in tube_repath remain local, and
 mane_groom applies the new placement when building a fresh mesh.
+
+### mcp.29
+
+* `stroke brush=Paint color=#bd8140 points=0,0,1 radius=0.04 strength=0.6` paints front-facing vertices on the active editable paint layer in one undo step. Use `paint_target target=vertex` first if targeting a texture. Omitting color uses the current palette. The inline colour does not change the palette. Sculpt-only filters visible_only, surface_distance and contact_facing are rejected.
+* `texture_views indices="0 1" mirror_side=true balance=true` uses the same orthographic side photo for both profiles in a single blend. Requires exactly one unrotated side view. Use only for symmetric features. The opposite projection tests visibility against the actual mesh and leaves calibration unchanged.

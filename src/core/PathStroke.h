@@ -35,6 +35,8 @@ struct PathStroke {
     bool visibleOnly = false; // Brush > Visible surface only (DabParams::visibleOnly)
     bool contactFacing = false; // Brush > Contact facing (DabParams::contactFacing), with its Facing angle in degrees
     float facingAngle = 180.0f;
+    bool vertexPaint = false;
+    glm::vec3 color{0.f};
 };
 
 // Parses "x,y,z x,y,z ..." (points separated by spaces or '|'). False on malformed input.

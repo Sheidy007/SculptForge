@@ -70,8 +70,8 @@ IFS=. read -r ma mi pa <<<"$version"
 code=$((ma * 1000000 + mi * 1000 + pa)) # 0.12.6 -> 12006: a newer version installs over an older one
 
 if [ -n "$adb_bridge" ]; then
-    version="${version}-mcp.28"
-    code=$((code + 27))
+    version="${version}-mcp.29"
+    code=$((code + 28))
 fi
 
 # Store builds: no update check, no payment links, no dev stamp; the checkout's path is mapped out of every string in the code
