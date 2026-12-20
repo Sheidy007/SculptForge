@@ -564,6 +564,7 @@ static int execCli(int argc, char** argv) {
 // Android: no HOME or XDG folders, and the working directory is "/". The app's own storage stands in for them, so
 // settings, the log, autosaves and the brush library land where the desktop code already looks (app/UserData.h).
 static void androidEnvironment() {
+    if (sf::ai::localBridgeAvailable()) SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE, "0");
     const std::string internal = SDL_GetAndroidInternalStoragePath() ? SDL_GetAndroidInternalStoragePath() : "";
     if (internal.empty()) return;
     setenv("HOME", internal.c_str(), 1);

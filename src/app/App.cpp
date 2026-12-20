@@ -11,6 +11,8 @@
 #include "core/ExitWatchdog.h"
 #include "app/FlyNav.h"
 #include "app/App.h"
+#include "app/AndroidOffscreen.h"
+#include "ai/AiPolicy.h"
 #include "app/SoftKeyboard.h"
 #include "ai/Http.h"
 #include "app/Python.h"
@@ -1355,6 +1357,10 @@ int App::run() {
     const char* verifyEnv = std::getenv("SF_MEASURE_VERIFY");
     const bool verify = verifyEnv && *verifyEnv && *verifyEnv != '0';
     const char* snapshotEnv = std::getenv("SF_MEASURE_SNAPSHOT");
+#ifdef __ANDROID__
+    AndroidOffscreen offscreen;
+    if (ai::localBridgeAvailable()) offscreen.remember();
+#endif
     while (running_) {
         if (mainWindowHidden_) splashCheckpoint(); // (before the first frame: restoring panel windows and the first frame can be slow too)
         const double t0 = seconds();
@@ -1434,7 +1440,7 @@ int App::run() {
             }
         };
         SDL_Event e;
-        if (!continuous && !draw) {
+        if (!continuous && !draw && !(inBackground_ && aiLinkHasWork())) {
             int timeout = io.WantTextInput ? kCaretTickMs : kIdleTickMs;
             if (redrawAt_ > 0.0) timeout = std::clamp(int((redrawAt_ - t0) * 1000.0) + 1, 0, timeout);
             if (panelsActiveUntil_ > t0) timeout = std::min(timeout, 16); // a hovered panel window's tooltips
@@ -1450,6 +1456,46 @@ int App::run() {
         phases = 0;
         mark();
         while (SDL_PollEvent(&e)) onEvent(e);
+#ifdef __ANDROID__
+        if (ai::localBridgeAvailable()) {
+            if (!inBackground_) offscreen.remember();
+            else {
+                // Keep serving the authorized local session only. No phone input,
+                // ImGui, clipboard, window presentation or external file watchers.
+                draw = false;
+                if (aiLink_ && !storeGateBlocking() && (aiLinkHasWork() || asyncStroke_ || commandRunning())) {
+                    if (offscreen.enter()) {
+                        if (asyncStroke_) pumpStroke();
+                        else drainStrokeDabs(kStrokeBudgetSeconds);
+                        if (!solverBusy()) {
+                            pollAiLink();
+                            pollSculptingBase();
+                            pollAutoUv();
+                            pollMakeBoolean();
+                            pollDrape();
+                            pollUvEditor();
+                            pollBake();
+                            pollQRemesh();
+                            pollSculptable();
+                            pollCurveReapply();
+                            if (aiPresentationMode() && !commandRunning()) {
+                                syncScene();
+                                recordProjectFrame();
+                            }
+                        }
+                        offscreen.leave();
+                    } else {
+                        aiLinkDisconnect("Background EGL unavailable. Return to SculptForge.");
+                    }
+                }
+                const Uint64 now = SDL_GetTicksNS();
+                if (aiPresentationMode() && !solverBusy() && !commandRunning())
+                    tickProject(float(double(now - lastTicks) * 1e-9));
+                lastTicks = now;
+                continue;
+            }
+        }
+#endif
 #ifdef SF_IOS
         if (inBackground_ || windowHidden_) { // (no GL calls until the app is in front again: the next event wakes the loop)
             if (SDL_WaitEvent(&e)) onEvent(e);
@@ -2401,6 +2447,9 @@ void App::dispatchEvent(const SDL_Event& event) {
 #endif
 #if defined(__ANDROID__) || defined(SF_IOS)
     case SDL_EVENT_DID_ENTER_BACKGROUND:
+#ifdef __ANDROID__
+        inBackground_ = ai::localBridgeAvailable();
+#endif
         saveForBackground();
         trimProcessMemory(); // (Play's memory vitals count the background app's resident memory: give the freed heap back)
         break;
@@ -2408,8 +2457,8 @@ void App::dispatchEvent(const SDL_Event& event) {
         trimProcessMemory();
         break;
     case SDL_EVENT_DID_ENTER_FOREGROUND:
-#ifdef SF_IOS
         inBackground_ = false;
+#ifdef SF_IOS
         windowHidden_ = window_ && (SDL_GetWindowFlags(window_) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN));
 #endif
         storeForeground(); // (a Play build: the purchases may have changed meanwhile; PanelStoreMembership.cpp)

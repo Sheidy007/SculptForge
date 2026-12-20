@@ -347,6 +347,14 @@ std::string App::aiLinkClient() const {
     return aiLink_ && aiLink_->session ? aiLink_->session->client() : std::string();
 }
 
+bool App::aiLinkHasWork() const {
+    if (!aiLink_) return false;
+    auto& s = *aiLink_;
+    if (s.queued || s.running || s.sequence || !s.waiting.empty()) return true;
+    std::lock_guard lock(s.eventMutex);
+    return !s.events.empty();
+}
+
 int App::aiLinkStateValue() const {
     if (!aiLink_) return 0;
     if (!aiLink_->session) return 1;
@@ -726,6 +734,14 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
     const size_t before = doc_.undo.undoCount();
     const uint64_t revision = doc_.undo.revision();
     runCommand(call.name, call.args);
+    if (lastCommandOk_ && call.name == "sculpt_context") {
+        Json context;
+        std::string error;
+        if (Json::parseStrict(status_, context, error) && context.isObject()) {
+            context.set("background", inBackground_);
+            status_ = context.dump();
+        }
+    }
     if (lastCommandOk_ && commandRunning()) {
         s.running = AiLinkState::Running{call, part, before, revision, start};
         return;
