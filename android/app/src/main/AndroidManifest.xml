@@ -12,6 +12,8 @@
     <!-- Chromebooks and keyboard + mouse setups (Samsung DeX, tablets with a keyboard cover): no touch needed. -->
     <uses-feature android:name="android.hardware.faketouch" android:required="false" />
 
+    <queries><package android:name="dev.local.mcpagent" /></queries>
+
     <application
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
@@ -35,7 +37,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <!-- Disabled in normal APKs. Explicit ADB-bridge builds expose only the local ADB shell,
+        <!-- Disabled in normal APKs. Explicit bridge builds accept the authorized shell and pinned MCP client,
              not a TCP port or a general Android command executor. -->
         <service android:name=".SculptSessionService"
             android:enabled="${sfAdbBridgeEnabled}"

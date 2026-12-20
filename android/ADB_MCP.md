@@ -255,3 +255,12 @@ For a conditional viewport_multiview pass if_version only when repeating an iden
 2. На копии выполните qremesh, проверьте mesh_check с quality=true. Для мелких форм подберите достаточную плотность. Слишком редкая сетка не передаст мелкий рельеф.
 3. Вызовите reshape с tool=surface_fit. Аргументы engine="anvil", target_id=source_id, scale — ограничение смещения в локальных единицах, amount от 0 до 1. normal_dot=0.65 ограничивает угол нормалей, fair=true включает предварительную двустороннюю фильтрацию четырёхугольников. По умолчанию она выключена. Сначала используйте малый радиус действия. Маски, center и radius ограничивают регион.
 4. Проверьте новый слой Anvil detail и исходник с одинаковой камерой. При опасном перевороте граней сила понижается, затем операция отклоняется. Перенос формы не гарантирует сохранения каждого фолликула, UV или весов. Исходник остаётся в проекте.
+
+### mcp.25
+
+The explicit bridge build also accepts project RPC over the bound SculptSessionService
+from dev.local.mcpagent (release signing certificate pinned, same user, unique UID).
+The service checks each transaction. It shares the existing listener, pending request
+and reply cursor, and exposes only status/open/exchange/poll/recover. DUMP and shell UID
+are still required on the ADB provider. No system shell, screen capture or Android input
+is available through the project binder. Re-signed forks must update both app pins.

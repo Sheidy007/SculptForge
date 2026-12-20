@@ -44,6 +44,20 @@ public final class AdbBridgeProvider extends ContentProvider {
     private static final long MAX_UPLOAD = 32L * 1024 * 1024;
     private static final int MAX_UPLOADS = 8;
     private Session session;
+    // The manifest provider and service live in the same application process.
+    private static volatile AdbBridgeProvider instance;
+
+    static Bundle projectCall(String method, String arg, String key) {
+        if (!("status".equals(method) || "open".equals(method) || "exchange".equals(method)
+                || "poll".equals(method) || "recover".equals(method)))
+            throw new SecurityException("Unsupported project call");
+        AdbBridgeProvider bridge = instance;
+        if (bridge == null) return result("unavailable", null);
+        Bundle options = new Bundle();
+        options.putBoolean("bulk", true);
+        if (key != null) options.putString("requestKey", key);
+        return bridge.dispatch(method, arg, options);
+    }
     private boolean uploading;
 
     private static void requireShell() {
@@ -158,11 +172,16 @@ public final class AdbBridgeProvider extends ContentProvider {
             if (e.errno != android.system.OsConstants.ENOENT)
                 android.util.Log.w("SculptForge", "Cannot clear stale AI socket", e);
         }
+        instance = this;
         return true;
     }
 
-    @Override public synchronized Bundle call(String method, String arg, Bundle extras) {
+    @Override public Bundle call(String method, String arg, Bundle extras) {
         requireShell();
+        return dispatch(method, arg, extras);
+    }
+
+    private synchronized Bundle dispatch(String method, String arg, Bundle extras) {
         if ("model_path".equals(method) || "remove_model".equals(method)) {
             if (!validModelName(arg)) return result("error", "invalid GLB name");
             if (uploading) return result("busy", "upload in progress");
