@@ -44,7 +44,7 @@ inline std::vector<float> prepareImage(Engine& engine,Image img) {
         }
         if(img.transparentFraction()>.999f)throw std::runtime_error("No subject found. Try a cutout PNG");
     }
-    auto framed=img.framedSubject(.09f,true);
+    auto framed=img.framedSubject(.125f,true);
     if(framed.empty()||framed.transparentFraction()>.999f)throw std::runtime_error("Empty subject");
     constexpr int n=MobileEncoder::pixels;
     std::vector<float> pixels(3*n*n);
@@ -72,7 +72,7 @@ inline void prepareJob(const Args& args,ai::GenerateJob& job) {
         auto input=prepareImage(engine,photo.downscaled(1536));
         photo={};
         int side=detail?81:49;
-        auto field=engine.generate(std::move(input),detail?3072:1024,side,42);
+        auto field=engine.generate(std::move(input),3072,side,42);
         report("Creating mesh");
         *mesh=surface(std::move(field),side);
         report("Ready");

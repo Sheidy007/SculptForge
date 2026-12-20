@@ -91,7 +91,7 @@ struct Engine {
             }
             ids.clear();coords.clear();
         };
-        // Coarse occupancy first. Refine only cells crossed by the zero surface.
+        // Coarse occupancy first. Refine a band around the zero surface to retain narrow features.
         auto at=[=](int i,int j,int k){return (k*side+j)*side+i;};
         std::vector<unsigned char> seen(field.size());
         for(int step=4;step>=1;step/=2){
@@ -107,7 +107,7 @@ struct Engine {
                         float f=field[at(u,y,z)];
                         low=std::min(low,f);high=std::max(high,f);
                     }
-                    if(low>0 || high<0){field[id]=(low+high)*.5f;continue;}
+                    if(low>0.2f || high< -0.45f){field[id]=(low+high)*.5f;continue;}
                 }
                 ids.push_back(id);
                 for(int p:{i,j,k})coords.push_back(2.02f*p/(side-1)-1.01f);

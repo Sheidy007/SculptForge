@@ -544,7 +544,7 @@ void App::pollAiLink() {
         auditLive(s.session->client(), r.call.name, r.call.args, done.ok, done.message, int64_t(ms));
         s.activity = activityLabel(r.call);
         s.activityError = !done.ok;
-        if (r.call.name == "qremesh" || r.call.name == "uv_auto" || r.call.name == "make_boolean_mesh")
+        if (r.call.name == "hunyuan_mini" || r.call.name == "qremesh" || r.call.name == "uv_auto" || r.call.name == "make_boolean_mesh")
             s.note(doc_, r.call.id, r.call.name, done.ok, ms);
         s.send(link::AiLinkSession::resultReply(r.call.id, done.ok, done.message, s.result(doc_, done.ok, ms)));
         if (aiPresentationMode()) { redrawIn(0.0); return; }

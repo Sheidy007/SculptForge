@@ -10,6 +10,8 @@
 #include "app/App.h"
 #ifdef SF_MINI
 #include "app/MiniJob.h"
+#include "ai/AiPolicy.h"
+#include "core/NetworkPolicy.h"
 #endif
 #include "app/I18n.h"
 #include "app/Ui.h"
@@ -337,6 +339,7 @@ CommandResult App::startGenerateCommand(const std::string& name, const Args& arg
     CommandResult refused;
 #ifdef SF_MINI
     if(name=="hunyuan_mini") {
+        if(!ai::liveControlAllowed(true))return {false,"Local generation disabled by policy"};
         mini::prepareJob(args,g->job);
     } else
 #endif
@@ -365,6 +368,7 @@ CommandResult App::startGenerateCommand(const std::string& name, const Args& arg
 
 #ifdef SF_MINI
 void App::drawMini() {
+    if(!ai::liveControlAllowed(true))return;
     ImGui::SeparatorText("Hunyuan 3D Mini Turbo");
     ImGui::TextWrapped("Powered by Tencent Hunyuan. Offline. Excludes EU, UK and South Korea.");
     static bool detail=false;
@@ -385,7 +389,10 @@ void App::drawMini() {
         redrawIn(.4);
         return;
     }
+    ImGui::BeginDisabled(net::offlineMode());
     if(ImGui::Button("Check / download 2.76 GB",ImVec2(-1,0))){state=mini::weights(1);redrawIn(.4);}
+    ImGui::EndDisabled();
+    ImGui::TextWrapped("One object, plain background. Takes several minutes. Save your project first.");
     ImGui::Checkbox("Detail (slower)",&detail);
     ImGui::BeginDisabled(refImage_.empty()||commandRunning());
     if(ImGui::Button("Photo to 3D  + Part",ImVec2(-1,0)))

@@ -70,8 +70,8 @@ IFS=. read -r ma mi pa <<<"$version"
 code=$((ma * 1000000 + mi * 1000 + pa)) # 0.12.6 -> 12006: a newer version installs over an older one
 
 if [ -n "$adb_bridge" ]; then
-    version="${version}-mcp.6"
-    code=$((code + 5))
+    version="${version}-mcp.7"
+    code=$((code + 6))
     ort="$PWD/$out/ort-1.32.0"
     mkdir -p "$ort"
     (

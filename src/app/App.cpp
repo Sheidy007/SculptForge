@@ -397,7 +397,7 @@ bool App::init(const AppOptions& options) {
 #ifdef SF_MINI
     commands_.add({"hunyuan_mini","Powered by Tencent Hunyuan. Local photo to editable Part. Requires downloaded weights. Wait for the pending reply.",
                    {{"path",ParamSpec::Type::String,"Staged PNG or JPEG",true},
-                    {"detail",ParamSpec::Type::Bool,"Use 3072 latents and 80 cells",false}},
+                    {"detail",ParamSpec::Type::Bool,"Use 80 cells instead of 48",false}},
                    [](Document&,const Args&)->CommandResult{return {false,"Start from a live session or Generate"};}});
 #endif
     registerPaintUiCommands();
@@ -4409,7 +4409,11 @@ void App::openPath(const std::string& path) {
     if (Image::isImagePath(path)) {
         if (takeReferenceDrop(path)) return; // View > Reference images showing: it becomes one (ReferenceImages.cpp)
         if (loadReferenceImage(path)) {
-            if (ai::aiEnabled()) showImageTo3D_ = true;
+            if (ai::aiEnabled()
+#ifdef SF_MINI
+                && !mini::panelOpen
+#endif
+            ) showImageTo3D_ = true;
             else status_ = "Image loaded: Relief, Inflate or Stamp it from Mesh > From Image";
         }
     } else if (ext == ".sfbrush") {
@@ -4838,6 +4842,20 @@ void App::drawUi() {
         if (showSilhouette_) drawSilhouette();
         drawBrushGallery();
         if (showImageTo3D_ && ai::aiEnabled()) drawImageTo3D(); // (closed when AI goes off; never drawn while it is)
+#ifdef SF_MINI
+        if(mini::panelOpen) {
+            if(beginPanel("Photo to 3D",&mini::panelOpen,296*uiScale_)){
+                if(!refImage_.empty()){
+                    float w=std::min(ImGui::GetContentRegionAvail().x,140*uiScale_*refImage_.aspect());
+                    ImGui::Image(ImTextureID(uintptr_t(refTexture_)),ImVec2(w,w/refImage_.aspect()));
+                }
+                if(ImGui::Button(refImage_.empty()?"Choose photo...":"Change photo...",ImVec2(-1,0)))
+                    sf::dialogs::openFile(onFileChosen,&dialogRequests_[int(FileAction::OpenImage)],window_,kImageFilters,2,nullptr,false);
+                drawMini();
+            }
+            ImGui::End();
+        }
+#endif
         drawPhoneWindow(); // File > Capture from phone (PanelPhone.cpp)
         drawDeckWindow();  // File > Forge Deck (PanelDeck.cpp)
         drawUvEditor();    // Tool > Texture Image > UV Editor (PanelUvEditor.cpp)
@@ -5908,7 +5926,7 @@ void App::drawImageTo3D() {
     ImGui::Spacing();
 
 #ifdef SF_MINI
-    if (!textMode_) drawMini();
+    if (!textMode_ && !mini::panelOpen) drawMini();
 #endif
     // The label column fits this language's longest label ("ID del modelo", "Token de HF"), at most 40% of the panel.
     float labelW = 0;

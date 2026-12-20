@@ -7,6 +7,7 @@
 // Layers, Geometry, Remesh, Masking, Face groups, Visibility, Export and
 // Display sub-palettes.
 #include "app/App.h"
+#include "app/MiniModels.h"
 #include "app/StoreBilling.h"
 #include "render/CameraViews.h"
 #include "app/NativeDialog.h"
@@ -763,6 +764,9 @@ void App::drawPalette_File() {
     }
     ImGui::Separator();
     menuAction(*this, "file.open");
+#ifdef SF_MINI
+    if(ImGui::MenuItem("Photo to 3D  /  Hunyuan"))mini::panelOpen=true;
+#endif
     drawFileMenuProjectItems(); // Open Recent, Save, Save As, autosave
     tray::GroupLabel(*this, "Import / Export");
     drawExportSizeLine();

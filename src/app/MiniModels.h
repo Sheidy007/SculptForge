@@ -6,6 +6,7 @@
 #include <string>
 
 namespace sf::mini {
+inline bool panelOpen = false; // Single Android window, render thread only.
 inline std::string weights(int op) {
     auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
     if (!env || env->PushLocalFrame(8)<0) return "Android unavailable";
