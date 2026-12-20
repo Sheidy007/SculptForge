@@ -1,0 +1,7 @@
+Anvil (CodePawl) CPU kernels from https://github.com/codepawl/anvil
+Commit 012ed79d852327fa9c2efbef7491d3bc045dca80, rust_accel/src
+License AGPL-3.0-only (see LICENSE). Changes on 2026-12-20 for SculptForge:
+selected spatial and quad_ops modules only, reduced spatial worker cap to four,
+normalized whitespace. Compiled directly by rustc. No Python or external service.
+Corresponding integration source: https://github.com/Sheidy007/SculptForge/tree/ai-sculpt-session
+See scripts/android-build.sh and src/core/AnvilFit.cpp.

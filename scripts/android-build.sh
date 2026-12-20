@@ -70,8 +70,8 @@ IFS=. read -r ma mi pa <<<"$version"
 code=$((ma * 1000000 + mi * 1000 + pa)) # 0.12.6 -> 12006: a newer version installs over an older one
 
 if [ -n "$adb_bridge" ]; then
-    version="${version}-mcp.21"
-    code=$((code + 20))
+    version="${version}-mcp.22"
+    code=$((code + 21))
 fi
 
 # Store builds: no update check, no payment links, no dev stamp; the checkout's path is mapped out of every string in the code
@@ -132,10 +132,17 @@ rm -rf "$jni" "$out/symbols"
 sdl=
 for abi in "${abis[@]}"; do
   b=$out/native-$abi
+  anvil=
+  if [ -n "$adb_bridge" ] && [ "$abi" = arm64-v8a ]; then
+    mkdir -p "$b"
+    anvil="$(realpath "$b")/libsf_anvil.a"
+    rustc --edition=2021 --crate-name sf_anvil --crate-type staticlib --target aarch64-linux-android \
+        -C opt-level=3 -C relocation-model=pic third_party/anvil/lib.rs -o "$anvil"
+  fi
   # (no C++ modules here: CMake would scan with the system's clang-scan-deps, which can't read the NDK's PCHs)
   cmake -S . -B "$b" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
-    -DANDROID_ABI="$abi" -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_static \
+    -DSF_ANVIL_ARCHIVE="$anvil" -DANDROID_ABI="$abi" -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_static \
     -DCMAKE_BUILD_TYPE=$cmake_type -DSCULPTFORGE_USE_SYSTEM_SDL=OFF -DSCULPTFORGE_PLUGINS=OFF \
     -DCMAKE_CXX_SCAN_FOR_MODULES=OFF -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON \
     ${deps_cmake[@]+"${deps_cmake[@]}"} ${store_cmake[@]+"${store_cmake[@]}"} ${member_cmake[@]+"${member_cmake[@]}"} "${bridge_cmake[@]}" \
@@ -166,6 +173,10 @@ case $out in /*) assets=$out/assets ;; *) assets=$PWD/$out/assets ;; esac
 rm -rf "$assets"
 mkdir -p "$assets"
 cp LICENSE LICENSE-EXCEPTION.md THIRD_PARTY_NOTICES.md "$assets/"
+if [ -n "$adb_bridge" ]; then
+  cp -R third_party/anvil "$assets/anvil"
+  cat third_party/anvil/NOTICE >> "$assets/THIRD_PARTY_NOTICES.md"
+fi
 
 if ! command -v gradle >/dev/null; then # (pinned; checked against Gradle's published SHA-256)
   g=gradle-8.11.1

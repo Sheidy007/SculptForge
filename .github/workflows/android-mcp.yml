@@ -48,8 +48,13 @@ jobs:
           path: .ccache
           key: sf-mcp-linux-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: sf-mcp-linux-v1-
+      - name: Compile and test the mobile Anvil kernels
+        run: |
+          rustc --edition=2021 --test third_party/anvil/lib.rs -o /tmp/anvil-tests
+          /tmp/anvil-tests
+          rustc --edition=2021 --crate-name sf_anvil --crate-type staticlib -O third_party/anvil/lib.rs -o /tmp/libsf_anvil.a
       - name: Configure core regression tests
-        run: cmake -S . -B build-mcp-tests -G Ninja -DCMAKE_BUILD_TYPE=Release -DSCULPTFORGE_BUILD_APP=ON -DSCULPTFORGE_BUILD_TESTS=ON -DSCULPTFORGE_USE_SYSTEM_SDL=OFF -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache
+        run: cmake -S . -DSF_ANVIL_ARCHIVE=/tmp/libsf_anvil.a -B build-mcp-tests -G Ninja -DCMAKE_BUILD_TYPE=Release -DSCULPTFORGE_BUILD_APP=ON -DSCULPTFORGE_BUILD_TESTS=ON -DSCULPTFORGE_USE_SYSTEM_SDL=OFF -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache
       - name: Compile native tests
         run: cmake --build build-mcp-tests --target sculptforge_bridge_tests --parallel "$(nproc)"
       - name: Save linux compiler cache
@@ -106,6 +111,8 @@ jobs:
             ~/.gradle/caches/build-cache-1
           key: sf-mcp-gradle-v2-${{ hashFiles('android/**/*.gradle', 'android/gradle.properties', 'android/app/src/**') }}
           restore-keys: sf-mcp-gradle-v2-
+      - name: Install Android Rust standard library
+        run: rustup target add aarch64-linux-android
       - name: Build ARM64 local fork APK with explicit ADB bridge
         shell: bash
         run: |

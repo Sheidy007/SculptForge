@@ -173,6 +173,7 @@ public final class AdbBridgeProvider extends ContentProvider {
         if ("status".equals(method)) {
             Bundle status = result(session != null && !session.closed ? "open" : "closed", null);
             status.putInt("sculptProtocol", 1);
+            status.putBoolean("listenerPresent", new File(getContext().getFilesDir(), "sculptforge/ai-live.sock").exists());
             status.putBoolean("sessionBound", SculptSessionService.attached);
             status.putBoolean("interactive", getContext().getSystemService(android.os.PowerManager.class).isInteractive());
             status.putBoolean("pending", session != null && !session.closed &&
@@ -188,9 +189,7 @@ public final class AdbBridgeProvider extends ContentProvider {
             if (session != null && !session.closed) return result("error", "session already open");
             if (session != null) session.close();
             session = null;
-            // Matches src/link/AiLink.cpp and Android's TMPDIR in main.cpp.
-            File endpoint = new File(getContext().getCacheDir(),
-                    "sculptforge-" + Process.myUid() + "/ai-live.sock");
+            File endpoint = new File(getContext().getFilesDir(), "sculptforge/ai-live.sock");
             LocalSocket socket = new LocalSocket();
             try {
                 socket.connect(new LocalSocketAddress(endpoint.getAbsolutePath(),

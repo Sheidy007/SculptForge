@@ -1244,3 +1244,30 @@ TEST(sculpt_review_forms_quad_audit) {
     CHECK(inspect().find("quads=0 unpaired_triangles=2") != std::string::npos);
     CHECK(d.undo.undoCount() == 0);
 }
+
+#ifdef SF_ANVIL
+TEST(sculpt_review_forms_anvil_restore) {
+    CommandRegistry reg;
+    Document d;
+    d.mesh = makePlane(6);
+    const auto source = d.activePartInfo().id;
+    auto original = d.mesh.positions;
+    CHECK(reg.execute(d, "sculpt_branch", {}).ok);
+    for (auto& p : d.mesh.positions) p.y += .04f;
+    d.mesh.recomputeAllNormals();
+    d.mesh.mask.assign(d.mesh.vertexCount(), 0.f);
+    d.mesh.mask[0] = 1.f;
+    Args args{{"target_id", double(source)}, {"scale", .1}, {"amount", 1.}, {"engine", std::string("anvil")},
+              {"fair", true}};
+    CHECK(reg.execute(d, "surface_fit", args).ok);
+    CHECK(d.mesh.layers.size() == 1);
+    CHECK(std::abs(d.mesh.positions[24].y) < 1e-5f);
+    CHECK(std::abs(d.mesh.positions[0].y - .04f) < 1e-5f);
+    CHECK(d.partMesh(0).positions == original);
+    CHECK(reg.execute(d, "undo", {}).ok);
+    CHECK(std::abs(d.mesh.positions[24].y - .04f) < 1e-5f);
+    args["scale"] = .001;
+    CHECK(!reg.execute(d, "surface_fit", args).ok);
+    CHECK(d.mesh.layers.empty());
+}
+#endif

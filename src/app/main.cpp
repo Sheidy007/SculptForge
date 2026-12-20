@@ -568,6 +568,9 @@ static void androidEnvironment() {
     const std::string internal = SDL_GetAndroidInternalStoragePath() ? SDL_GetAndroidInternalStoragePath() : "";
     if (internal.empty()) return;
     setenv("HOME", internal.c_str(), 1);
+    // Android and OEM cleaners may discard cache files during a surface switch.
+    // The private app files directory survives both trim and activity recreation.
+    setenv("SF_AI_LIVE_DIR", internal.c_str(), 1);
     setenv("XDG_DATA_HOME", (internal + "/share").c_str(), 1);
     setenv("XDG_CONFIG_HOME", (internal + "/config").c_str(), 1);
     if (const char* cache = SDL_GetAndroidCachePath()) setenv("TMPDIR", cache, 1);

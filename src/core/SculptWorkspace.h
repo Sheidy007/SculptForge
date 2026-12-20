@@ -244,6 +244,7 @@ inline CommandResult hull(Document& d, const Args& a) {
         return {false, "No common volume. Check scale and alignment"};
     return forms::add(d, meshFromSolid(g, solid, 2), argString(a, "name", "Visual hull"));
 }
+CommandResult anvilFit(Document&, const Args&, int, float, float, glm::vec3, float);
 inline CommandResult surfaceLayer(Document& d, const Args& a, bool fit) {
     auto& src = d.mesh;
     if (!d.activePartInfo().visible || !src.triangleCount() || src.multires ||
@@ -269,6 +270,14 @@ inline CommandResult surfaceLayer(Document& d, const Args& a, bool fit) {
     if (fit) {
         for (int i = 0; i < d.partCount(); ++i)
             if (d.parts[i].id == argNumber(a, "target_id", -1)) target = i;
+        const auto engine = argString(a, "engine", "ray");
+        if (engine == "anvil") {
+            const double source = d.projectSettings["sculptCards"][key(d)]["source_id"].asNumber();
+            if (target < 0 || d.parts[target].id != source || d.parts[target].visible)
+                return {false, "Choose the retained hidden source_id from sculpt_branch"};
+            return anvilFit(d, a, target, scale, strength, center, radius);
+        }
+        if (engine != "ray") return {false, "Choose ray or anvil"};
         if (target < 0 || target == d.activePart || !d.parts[target].visible || !d.partMesh(target).triangleCount() ||
             strength < 0)
             return {false, "Choose a different visible target and positive amount"};
@@ -517,8 +526,11 @@ inline void install(CommandRegistry& reg) {
              {{"target_id", T::Number, "Visible convex target", true}, {"tolerance", T::Number, "World units", true}},
              contact});
     reg.add({"surface_fit",
-             "Fit along both normal directions to a visible target. Local distances. New editable layer.",
-             {{"target_id", T::Number, "Other Part ID", true},
+             "Fit to a visible target by ray or restore detail from a hidden source via Anvil. Local units. New layer.",
+             {{"target_id", T::Number, "Other Part ID (Anvil: retained source_id)", true},
+              {"engine", T::String, "ray (default), anvil (normal-aware closest point)", false},
+              {"normal_dot", T::Number, "Anvil normal agreement, 0..0.99 (default 0.65)", false},
+              {"fair", T::Bool, "Anvil bilateral quad fairing before projection, default off", false},
               {"amount", T::Number, "Blend 0..1", true},
               {"scale", T::Number, "Maximum local distance", true},
               {"center", T::String, "Local x,y,z", false},

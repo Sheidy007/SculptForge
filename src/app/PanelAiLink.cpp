@@ -279,6 +279,7 @@ struct App::AiLinkState {
         int grantedReplaces = 0;
     };
     std::optional<Resume> resume;
+    bool editorVisible = false;
     bool closing = false; // aiLinkDisconnect: the coming close is on purpose (no reconnect)
     // A call whose command works on a worker (uv_auto: App::commandRunning): its reply, and the next call, wait for it.
     struct Running {
@@ -329,7 +330,28 @@ struct App::AiLinkState {
     }
 
     void run() {
+#ifdef __ANDROID__
+        const std::string socketPath = listener.endpoint();
+        auto nextCheck = std::chrono::steady_clock::now();
+#endif
         while (!stop) {
+#ifdef __ANDROID__
+            // Only the listener owner thread touches its handle. Repair an
+            // unlinked socket without dropping a connected client or replaying work.
+            if (std::chrono::steady_clock::now() >= nextCheck) {
+                nextCheck = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+                std::error_code ec;
+                if (!std::filesystem::exists(socketPath, ec) && !ec && !stop) {
+                    std::string error;
+                    auto current = link::aiLinkEndpoint(error);
+                    if (current == socketPath && !stop) listener.open(current, error);
+                }
+            }
+            if (!listener.valid()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                continue;
+            }
+#endif
             if (!connected) {
                 link::AiLinkConn client;
                 bool refused = false;
@@ -463,7 +485,7 @@ int App::aiLinkStateValue() const {
 }
 
 bool App::aiPresentationMode() const {
-    return ai::localBridgeAvailable() && aiLink_ && aiLink_->session && !aiLink_->closing &&
+    return ai::localBridgeAvailable() && aiLink_ && aiLink_->session && !aiLink_->closing && !aiLink_->editorVisible &&
            aiLink_->session->state() == link::AiLinkSession::State::Paired;
 }
 
@@ -507,6 +529,7 @@ void App::pollAiLink() {
     }
     for (auto& e : events) {
         if (e.kind == AiLinkState::Event::Kind::Connected) {
+            s.editorVisible = false;
             s.reviewCamera.reset();
             s.priorImage = {};
             s.priorId.clear();
@@ -2560,12 +2583,12 @@ void App::drawAiLink() {
         ImGui::SetNextWindowSize(ImVec2(width, 0.0f), ImGuiCond_Always);
         ImGui::SetNextWindowBgAlpha(0.91f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0f * sc);
-        bool exit = false;
+        bool showEditor = false;
         if (ImGui::Begin("##ai_presentation_footer", nullptr,
                          ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                          ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
                          ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove)) {
-            exit = ImGui::Button(tr("Exit AI mode"), ImVec2(-1.0f, std::max(38.0f * sc, ImGui::GetFrameHeight())));
+            showEditor = ImGui::Button(tr("Editor"), ImVec2(-1.0f, std::max(38.0f * sc, ImGui::GetFrameHeight())));
             ImGui::Separator();
             const bool busy = bool(s.queued) || bool(s.running) || bool(s.sequence);
             std::string message;
@@ -2582,11 +2605,11 @@ void App::drawAiLink() {
         }
         ImGui::End();
         ImGui::PopStyleVar();
-        if (exit) {
-            setAiLiveControl(false); // revoke the listener and resume secret, not only the layout
+        if (showEditor) {
+            s.editorVisible = true;
             updateCameraAspect();
             redrawIn(0.0);
-            return; // s was destroyed by syncAiLink
+            return;
         }
     } else {
     // The badge: bottom right of the canvas (clear of the history strip on top), while connected.
@@ -2607,8 +2630,16 @@ void App::drawAiLink() {
         ImGui::SameLine();
         ImGui::TextDisabled(tr("%d steps"), s.commands);
         ImGui::SameLine();
-        if (ImGui::SmallButton(tr("Disconnect##ailink"))) aiLinkDisconnect(tr("AI tool disconnected"));
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Stop the AI tool now. Its steps stay in Undo."));
+        if (s.editorVisible && s.session->authorizedLocal()) {
+            if (ImGui::Button(tr("AI view"))) {
+                s.editorVisible = false;
+                updateCameraAspect();
+                redrawIn(0.0);
+            }
+        } else {
+            if (ImGui::SmallButton(tr("Disconnect##ailink"))) aiLinkDisconnect(tr("AI tool disconnected"));
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Stop the AI tool now. Its steps stay in Undo."));
+        }
         std::string revoke;
         for (const std::string& id : s.sessionAllowed) { // what the user allowed for this link, each one revocable
             const link::AiSessionClass* cls = link::sessionClassById(id);

@@ -98,7 +98,7 @@ Blender-style iteration works by calling geometry operations, reading measuremen
 
 ## Local presentation mode
 
-Explicit ADB-bridge builds also compile the local-only live-control switch independently of HTTP. Online AI features remain unavailable; policy restrictions, SF_AI=off and --no-ai remain effective. Enable Preferences > AI > Let AI tools control this window, approve pairing, then the app presents the model without editor chrome, reference overlays, floor grid, mask tint, wireframe, group colors or split panes. The original settings and reference images are not edited. The footer provides Exit AI mode (disables the listener and revokes the session) and the actual tool activity, waiting, or failure status. Each accepted operation is queued for a frame before execution and its result is displayed before the next queued operation. Long synchronous native operations may still block frame rendering; this is not a video recorder or a promise of continuous progress. Confirmation dialogs remain available.
+Explicit ADB-bridge builds also compile the local-only live-control switch independently of HTTP. Online AI features remain unavailable; policy restrictions, SF_AI=off and --no-ai remain effective. Enable Preferences > AI > Let AI tools control this window, approve pairing, then the app presents the model without editor chrome, reference overlays, floor grid, mask tint, wireframe, group colors or split panes. The original settings and reference images are not edited. The footer provides Editor (keeps the listener and session active) and the actual tool activity, waiting, or failure status. Each accepted operation is queued for a frame before execution and its result is displayed before the next queued operation. Long synchronous native operations may still block frame rendering; this is not a video recorder or a promise of continuous progress. Confirmation dialogs remain available.
 
 ## Local sculpting loop
 
@@ -244,3 +244,14 @@ For a conditional viewport_multiview pass if_version only when repeating an iden
 ### mcp.20
 
 Локальные qremesh, remesh и decimate требуют отдельную рабочую копию, созданную через sculpt_branch, актуальные expected_version и expected_part_id. При расхождении координат, треугольников, пар четырёхугольников, UV, цветов, маски, слоёв или трансформации создайте новую ветвь. part_delete не удаляет связанный исходник. При необходимости полностью сохранить детали оставьте исходную сетку в проекте и используйте её для рендера. Перестроенная сетка может утратить детали. Без разрешения на такую потерю ограничьтесь mesh_check с quality=true и визуальным просмотром passes=true.
+
+### mcp.22
+
+Кнопка Editor оставляет доступ и сессию. AI view возвращает вид без интерфейса. Отключение доступа остаётся в настройках. Локальный сокет хранится в приватном каталоге files и при исчезновении пути восстанавливается слушателем. При разрыве сначала запросите status. Не повторяйте изменения без проверки.
+
+Для сборки arm64 с мостом нужен rustc и rustup target add aarch64-linux-android. В неё включены два CPU-ядра Anvil (CodePawl, AGPL-3.0-only, third_party/anvil/NOTICE). Полный исходный код сборки и инструкции доступны по адресу https://github.com/Sheidy007/SculptForge/tree/ai-sculpt-session .
+
+1. Сделайте sculpt_branch и запомните source_id. Оставьте исходник скрытым.
+2. На копии выполните qremesh, проверьте mesh_check с quality=true. Для мелких форм подберите достаточную плотность. Слишком редкая сетка не передаст мелкий рельеф.
+3. Вызовите reshape с tool=surface_fit. Аргументы engine="anvil", target_id=source_id, scale — ограничение смещения в локальных единицах, amount от 0 до 1. normal_dot=0.65 ограничивает угол нормалей, fair=true включает предварительную двустороннюю фильтрацию четырёхугольников. По умолчанию она выключена. Сначала используйте малый радиус действия. Маски, center и radius ограничивают регион.
+4. Проверьте новый слой Anvil detail и исходник с одинаковой камерой. При опасном перевороте граней сила понижается, затем операция отклоняется. Перенос формы не гарантирует сохранения каждого фолликула, UV или весов. Исходник остаётся в проекте.
