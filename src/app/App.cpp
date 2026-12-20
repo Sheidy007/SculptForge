@@ -1,6 +1,8 @@
 // SculptForge - open source digital sculpting
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <csignal>
+#include <condition_variable>
+#include <mutex>
 #include "core/MemoryGuard.h"
 #include "core/Units.h"
 #include "app/MacCtrlClick.h"
@@ -1165,7 +1167,25 @@ constexpr double kStrokeBacklogFloorSeconds = 0.15; // ... unless that is more t
 
 } // namespace
 
+#ifdef __ANDROID__
+// SDL may sleep until the entire idle timeout expires when the window is
+// paused. Latch the wake so a packet arriving between the work check and
+// wait is not lost. SDL events are still pumped on the main thread below.
+namespace {
+std::mutex backgroundMutex;
+std::condition_variable backgroundWake;
+bool wakePending = false;
+}
+#endif
+
 void wakeMainLoop() {
+#ifdef __ANDROID__
+    {
+        std::lock_guard lock(backgroundMutex);
+        wakePending = true;
+    }
+    backgroundWake.notify_one();
+#endif
     if (g_wakeEvent == 0) return;
     SDL_Event e{};
     e.type = g_wakeEvent;
@@ -1446,8 +1466,13 @@ int App::run() {
         // individual dabs or processing input from another app.
         if (inBackground_ && ai::localBridgeAvailable()) {
             const bool work = aiLinkHasWork() || asyncStroke_ || commandRunning();
-            const int waitMs = !work ? 500 : (asyncStroke_ ? 1 : 8);
-            if (SDL_WaitEventTimeout(&e, waitMs)) onEvent(e);
+            if (work) {
+                if (SDL_WaitEventTimeout(&e, asyncStroke_ ? 1 : 8)) onEvent(e);
+            } else {
+                std::unique_lock lock(backgroundMutex);
+                backgroundWake.wait_for(lock, std::chrono::milliseconds(150), [] { return wakePending; });
+                wakePending = false;
+            }
         } else
 #endif
         if (!continuous && !draw && !(inBackground_ && aiLinkHasWork())) {
