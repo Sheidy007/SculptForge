@@ -346,6 +346,71 @@ struct Builder {
         }
     }
 
+    // Follow the same rolled, tapered cross-section as the editable guide.
+    // Several leaves share a wave but separate progressively towards their tips.
+    int leaves = 0;
+    uint32_t seed = 1;
+    float width = 0.12f, lift = 0.23f;
+    void groom(const std::vector<TubeSample>& line, const std::vector<float>& angle,
+               const std::vector<float>& along, const TubeShape& shape, float mean, uint32_t group) {
+        if (line.size() < 2 || along.back() < 1e-8f) { overflow = true; return; }
+        const int steps = 24;
+        if (!charge(size_t(leaves) * (8 * steps + 8))) return;
+        auto rand01 = [&]() {
+            seed = seed * 1664525u + 1013904223u;
+            return float(seed >> 8) / 16777216.0f;
+        };
+        vec3 up = shape.up;
+        if (glm::length(up) == 0 && shape.profile == Profile::Ribbon)
+            up = std::abs(line[0].tangent.z) < 0.9f ? vec3(0,0,1) : vec3(0,1,0);
+        auto frame = tubeFrames(line, up);
+        for (size_t i = 0; i < line.size(); ++i) {
+            float a = angle[i] * kPi / 180;
+            frame[i] = std::cos(a)*frame[i] + std::sin(a)*glm::cross(line[i].tangent, frame[i]);
+        }
+        float phase = 0, base = 0, freq = 0;
+        for (int j = 0; j < leaves; ++j) {
+            if (j % 4 == 0) {
+                base = float(j) / float(leaves) + rand01() * 0.025f;
+                phase = rand01()*2*kPi;
+                freq = 6 + rand01()*7;
+            }
+            float start = rand01()*0.32f, end = 0.73f + rand01()*0.30f;
+            float lane = base + 0.10f*(rand01()-0.5f), drift = (rand01()-0.5f)*0.15f;
+            float h = lift*(0.42f+rand01()), w = width*mean*(0.35f+rand01());
+            uint32_t prev = 0;
+            for (int k = 0; k <= steps; ++k) {
+                float t = float(k)/steps, d = glm::mix(start,end,t)*along.back();
+                size_t i = size_t(std::lower_bound(along.begin()+1,along.end()-1,d)-along.begin());
+                float f = (d-along[i-1])/std::max(1e-12f,along[i]-along[i-1]);
+                float a = std::min(f,1.0f);
+                const auto& l = line[i-1];
+                const auto& r = line[i];
+                vec3 tangent = glm::mix(l.tangent,r.tangent,a);
+                vec3 n = glm::mix(frame[i-1],frame[i],a), b = glm::cross(tangent,n);
+                float wave = std::sin(phase + t*freq);
+                float u = lane + drift*t*t + 0.026f*wave;
+                auto q = profilePoint(shape.profile,pp,u);
+                vec3 out = q.x*n+q.y*b;
+                vec3 side = glm::cross(tangent,out);
+                if (glm::length(side)<1e-7f) { overflow=true; return; }
+                side = glm::normalize(side);
+                vec3 normal = glm::cross(side,tangent);
+                float radius = glm::mix(l.radius,r.radius,a);
+                vec3 p = glm::mix(l.position,r.position,f) + out*radius*(0.76f+0.24f*std::min(1.0f,t*6))
+                       + normal*(h*mean*t*(1+0.37f*wave)) + side*(mean*t*t*drift);
+                float size = w*(0.03f+std::sin(kPi*t)*0.59f+0.5f*(1-t));
+                uint32_t cur = uint32_t(m.positions.size());
+                m.positions.insert(m.positions.end(), {p+normal*size*0.43f,p+side*size,p-normal*size*0.43f,p-side*size});
+                if (k) stitch(prev,4,cur,4,group);
+                else { tri(cur,cur+2,cur+1,group); tri(cur,cur+3,cur+2,group); }
+                prev=cur;
+            }
+            tri(prev,prev+1,prev+2,group);
+            tri(prev,prev+2,prev+3,group);
+        }
+    }
+
     // `hand`: 1, or -1 for the mirror copy (a rope's lay turns the other way).
     void sweep(const TubeShape& shape, bool uniform, float edge, uint32_t groupOffset, float hand = 1.0f) {
         std::vector<TubeSample> line = tubeCenterline(shape, edge);
@@ -378,6 +443,7 @@ struct Builder {
             for (size_t i = 0; i < line.size(); ++i)
                 angle[i] += shape.twist * along[i] / length + shape.spin * along[i] / std::max(mean, 1e-12f);
 
+        if (leaves) return groom(line, angle, along, shape, mean, groupOffset);
         Profile prof = shape.profile;
         if (line.size() < 2 && (prof == Profile::Rope || prof == Profile::Braid || prof == Profile::Sleeve)) prof = Profile::Round;
         if (prof == Profile::Braid) {
@@ -1805,6 +1871,51 @@ void registerTubeCommands(CommandRegistry& reg) {
         params.insert(params.end(), shapeParams.begin(), shapeParams.end());
         return params;
     };
+    reg.add({"mane_groom","Grow a separate editable mesh of tapered wisps along ribbon or round guides. Keep the guides.",
+        {{"ids",T::String,"Space-separated guide Part IDs.",true},
+         {"count",T::Number,"Wisps per side per guide, 4..256.",false},
+         {"width",T::Number,"Half-width relative to mean radius, 0.005..0.5.",false},
+         {"lift",T::Number,"Tip lift relative to mean radius, 0..1.",false},
+         {"seed",T::Number,"Deterministic variation, 0..1000000.",false},
+         {"name",T::String,"New mesh name.",false}},
+        [](Document& doc,const Args& a)->CommandResult {
+            Builder b;
+            b.budget=300000;
+            double count=argNumber(a,"count",48), seed=argNumber(a,"seed",1);
+            b.width=float(argNumber(a,"width",0.12));
+            b.lift=float(argNumber(a,"lift",0.23));
+            if (!(count>=4 && count<=256 && count==std::floor(count) && seed>=0 && seed<=1000000 &&
+                  seed==std::floor(seed) && b.width>=0.005f && b.width<=0.5f && b.lift>=0 && b.lift<=1))
+                return {false,"Invalid groom parameters"};
+            b.leaves=int(count);
+            b.seed=uint32_t(seed);
+            std::istringstream ids(argString(a,"ids"));
+            std::vector<uint32_t> seen;
+            while (ids>>std::ws && !ids.eof()) {
+                uint32_t id;
+                if (!(ids>>id) || doc.partIndex(id)<0 || std::find(seen.begin(),seen.end(),id)!=seen.end())
+                    return {false,"Invalid or duplicate guide"};
+                seen.push_back(id);
+                const auto& s=doc.partMesh(doc.partIndex(id)).tube;
+                if (s.points.size()<2 || (s.profile!=Profile::Ribbon && s.profile!=Profile::Round) || !tubeValidate(s).empty())
+                    return {false,"Expected a ribbon or round guide"};
+                float edge=std::max(tubeEdgeLength(s),averageRadius(s)*0.1f);
+                b.sweep(s,false,edge,uint32_t(seen.size()));
+                if (s.mirrorX && !b.overflow) b.sweep(tubeMirrored(s),false,edge,uint32_t(seen.size()),-1);
+                if (b.overflow) return {false,"Degenerate guide or groom exceeds 300k triangles"};
+            }
+            if (seen.empty()) return {false,"Specify guide IDs"};
+            auto m=b.finish();
+            int at=doc.addPart(std::move(m),doc.uniquePartName(argString(a,"name","Groom")),false,doc.activePart+1);
+            UndoRecord u;
+            u.label="Groom";
+            u.part=std::make_shared<PartStep>();
+            u.part->id=doc.parts[at].id;
+            u.part->at=at;
+            doc.undo.push(std::move(u));
+            doc.modified=true;
+            return {true,"Groom id="+std::to_string(doc.parts[at].id)};
+        }});
     reg.add(
         {"mane_lock",
          "Editable flattened hair lock, root to tip. Vary width, bend, twist and overlaps. Adjust with tube_set_point.",

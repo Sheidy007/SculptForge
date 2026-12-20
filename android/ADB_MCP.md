@@ -264,3 +264,12 @@ The service checks each transaction. It shares the existing listener, pending re
 and reply cursor, and exposes only status/open/exchange/poll/recover. DUMP and shell UID
 are still required on the ADB provider. No system shell, screen capture or Android input
 is available through the project binder. Re-signed forks must update both app pins.
+
+### mcp.26
+
+Use `mane_groom` on round or ribbon guide Parts, for example
+`{"ids":"81 82","count":64,"width":0.12,"lift":0.23,"seed":17,"name":"Cheek wisps"}`.
+A separate mesh follows the guides' taper, roll, twist and mirror at creation.
+It is a snapshot. Keep the guides and regenerate after changing them.
+Each wisp costs 196 triangles, capped at 300k per command. Undo removes the
+new mesh. Use different seeds for successive layers.

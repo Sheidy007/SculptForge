@@ -860,6 +860,16 @@ TEST(project_film_round_trip) {
     CHECK(reopened.id==id && reopened.count==2);
     CHECK(restored.projectSettings["sculptCards"][std::to_string(restored.parts[1].id)]["role"].asString() == "mane");
     CHECK(reg.execute(restored,"sculpt_context",{}).message.find("Inspect eyelid")!=std::string::npos);
+    const auto guideId = std::to_string(restored.parts[1].id);
+    CHECK(!reg.execute(restored, "mane_groom", {{"ids", guideId + " " + guideId}}).ok);
+    CHECK(!reg.execute(restored, "mane_groom", {{"ids", guideId}, {"count", 257.0}}).ok);
+    CHECK(restored.parts.size() == 2);
+    CHECK(reg.execute(restored, "mane_groom", {{"ids", guideId}, {"count", 16.0}}).ok);
+    CHECK(restored.parts.size() == 3);
+    CHECK(restored.partMesh(1).triangleCount() == 16 * 196);
+    CHECK(!restored.partMesh(2).tube.empty());
+    CHECK(reg.execute(restored, "undo", {}).ok);
+    CHECK(restored.parts.size() == 2);
     CHECK(reg.execute(restored,"new_sphere",{{"subdivisions",2.0}}).ok);
     CHECK(reopened.attach(restored,root));
     CHECK(reopened.id!=id && reopened.count==0);
