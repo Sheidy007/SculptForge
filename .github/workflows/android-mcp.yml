@@ -52,9 +52,9 @@ jobs:
         run: |
           rustc --edition=2021 --test third_party/anvil/lib.rs -o /tmp/anvil-tests
           /tmp/anvil-tests
-          rustc --edition=2021 --crate-name sf_anvil --crate-type staticlib -O third_party/anvil/lib.rs -o /tmp/libsf_anvil.a
+          rustc --edition=2021 --crate-name sf_anvil --crate-type cdylib -O third_party/anvil/lib.rs -o /tmp/libsf_anvil.so
       - name: Configure core regression tests
-        run: cmake -S . -DSF_ANVIL_ARCHIVE=/tmp/libsf_anvil.a -B build-mcp-tests -G Ninja -DCMAKE_BUILD_TYPE=Release -DSCULPTFORGE_BUILD_APP=ON -DSCULPTFORGE_BUILD_TESTS=ON -DSCULPTFORGE_USE_SYSTEM_SDL=OFF -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache
+        run: cmake -S . -DSF_ANVIL_ARCHIVE=/tmp/libsf_anvil.so -B build-mcp-tests -G Ninja -DCMAKE_BUILD_TYPE=Release -DSCULPTFORGE_BUILD_APP=ON -DSCULPTFORGE_BUILD_TESTS=ON -DSCULPTFORGE_USE_SYSTEM_SDL=OFF -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache
       - name: Compile native tests
         run: cmake --build build-mcp-tests --target sculptforge_bridge_tests --parallel "$(nproc)"
       - name: Save linux compiler cache
