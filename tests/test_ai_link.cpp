@@ -1200,6 +1200,15 @@ TEST(sculpt_review_forms_camera_branch) {
     CHECK(p.uv(p.n * 5.f).x < 0);
     CHECK(reg.execute(d, "sculpt_branch", {}).ok);
     CHECK(!d.parts[0].visible && d.activePartInfo().id != original);
+    CHECK(workspace::matchingSource(d));
+    d.parts[0].visible = true;
+    CHECK(!workspace::matchingSource(d));
+    d.parts[0].visible = false;
+    auto before = d.mesh.positions[0];
+    d.mesh.positions[0].y += .01f;
+    CHECK(!workspace::matchingSource(d));
+    d.mesh.positions[0] = before;
+    CHECK(workspace::matchingSource(d));
     d.partBvh(0);
     CHECK(reg.execute(d, "workspace_trim", {}).ok);
     CHECK(d.parts[0].data->bvhDirty);

@@ -462,6 +462,28 @@ inline CommandResult trimInactive(Document& d, const Args&) {
     j.set("pageout_bytes_requested", double(requested));
     return {true, j.dump()};
 }
+// Rebuilding connectivity can only be lossless for the retained source.
+// A branch edited since duplication needs a new source of its own.
+inline bool matchingSource(const Document& d) {
+    const auto& card = d.projectSettings["sculptCards"][key(d)];
+    double id = card["source_id"].asNumber();
+    if (!(id > 0) || !d.activePartInfo().visible || card["protect"].asBool()) return false;
+    for (int i = 0; i < d.partCount(); ++i) {
+        auto& p = d.parts[i];
+        if (p.id != id || p.visible || d.checkedOut(i) || p.transform != d.activePartInfo().transform) continue;
+        auto& m = d.partMesh(i);
+        auto& b = d.mesh;
+        if (m.positions != b.positions || m.triangles != b.triangles || m.quadPartners != b.quadPartners ||
+            m.uvs != b.uvs || m.colors != b.colors || m.mask != b.mask || m.layers.size() != b.layers.size() ||
+            m.basePositions() != b.basePositions()) return false;
+        for (size_t j = 0; j < b.layers.size(); ++j)
+            if (m.layers[j].weight != b.layers[j].weight || m.layers[j].name != b.layers[j].name ||
+                m.layers[j].delta != b.layers[j].delta) return false;
+        return true;
+    }
+    return false;
+}
+
 inline CommandResult branchPart(Document& d, const Args& a) {
     if (!d.activePartInfo().visible || !checkMemory(d.mesh.memoryBytes() * 2).enough)
         return {false, "Select a visible source with room for a copy"};

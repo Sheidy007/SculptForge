@@ -935,6 +935,27 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
         }
     }
     if (!read && s.session->authorizedLocal()) {
+        if (call.name == "qremesh" || call.name == "remesh" || call.name == "decimate") {
+            if (call.expectedVersion.empty() || !call.expectedPartId || !workspace::matchingSource(doc_)) {
+                deny("Retopology can lose detail. Use sculpt_branch first, then supply the new version and part ID. "
+                     "Keep the independent matching source hidden.");
+                return;
+            }
+        }
+        if (call.name == "part_delete") {
+            double index = call.args.contains("name") ? doc_.findPart(argString(call.args, "name"))
+                                                      : argNumber(call.args, "index", doc_.activePart);
+            if (!(index >= 0 && index < doc_.partCount() && index == std::floor(index))) {
+                deny("Invalid part for deletion.");
+                return;
+            }
+            auto target = doc_.parts[size_t(index)].id;
+            for (const auto& p : doc_.parts)
+                if (doc_.projectSettings["sculptCards"][std::to_string(p.id)]["source_id"].asNumber() == target) {
+                    deny("This Part is the retained source of a working copy.");
+                    return;
+                }
+        }
         size_t need = commandMemoryNeed(doc_.mesh, call.name, call.args);
         if (call.name == "part_detach" || call.name == "part_bisect") need = doc_.mesh.memoryBytes() * 4;
         if (call.name == "sculpt_move") need = doc_.mesh.memoryBytes() * 2;
