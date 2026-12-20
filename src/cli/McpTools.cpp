@@ -827,7 +827,9 @@ Json mcpLiveTools() {
     tools.push(liveTool("view_turntable",
                         "The model from several sides in one image (a grid, labelled by yaw), to check form and "
                         "proportions all around. The user's camera is put back afterwards.",
-                        {{"views", schemaProp("number", "4, 6 or 8 views around (default 4: front, right, back, left).")},
+                        {{"passes", schemaProp("boolean", "Return a matched color, clay, active wireframe strip instead of a rotation.")},
+                         {"yaw", schemaProp("number", "Pass strip yaw in degrees, default 0.")},
+                         {"views", schemaProp("number", "4, 6 or 8 views around (default 4: front, right, back, left).")},
                          {"elevation", schemaProp("number", "Degrees above the model (default 10).")},
                          {"size", schemaProp("number", "Each view's side in pixels (192-512, default 320).")}}));
     tools.push(viewCloseupTool()); // (one schema with the headless server: cli/McpTools.h)

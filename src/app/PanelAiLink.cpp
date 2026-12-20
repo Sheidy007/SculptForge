@@ -2301,7 +2301,8 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok, Image*
         const int views = int(argNumber(args, "views", 4));
         if (views != 4 && views != 6 && views != 8) return fail("views must be 4, 6 or 8");
         const int tile = std::clamp(int(argNumber(args, "size", 320)), 192, 512);
-        const int cols = views / 2, rows = 2;
+        const bool passes = argBool(args, "passes", false);
+        const int cols = passes ? 3 : views / 2, rows = passes ? 1 : 2;
         Camera cam = camera_;
         cam.frame(sceneBounds());
         cam.aspect = 1.0f;
@@ -2311,6 +2312,35 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok, Image*
         sheet.width = cols * tile;
         sheet.height = rows * tile;
         sheet.rgba.assign(size_t(sheet.width) * sheet.height * 4, 0);
+        if (passes) {
+            const double yaw = argNumber(args, "yaw", 0);
+            if (!std::isfinite(yaw) || std::abs(yaw) > 360) return fail("Use yaw in -360..360");
+            cam.yaw = glm::radians(float(yaw));
+            RenderSettings style = renderSettings_;
+            style.showMask = style.dimInactive = style.showFaceGroups = style.wireframe = false;
+            style.fullDetail = true;
+            for (int pass = 0; pass < 3; ++pass) {
+                if (pass == 1) {
+                    style.showTexture = style.showVertexPaint = style.showSplats = false;
+                    style.litsphere = -1;
+                }
+                if (pass == 2) {
+                    // GLES needs explicit edge buffers. Restore the live preference on every exit.
+                    struct Restore { bool& flag; bool old; ~Restore() { flag = old; } };
+                    Restore restore{renderSettings_.wireframe, renderSettings_.wireframe};
+                    renderSettings_.wireframe = style.wireframe = true;
+                    syncScene();
+                }
+                Image img;
+                if (!aiRenderView(cam, tile, tile, img, err, &style)) return fail("Pass render: " + err);
+                for (int y = 0; y < tile; ++y)
+                    std::memcpy(&sheet.rgba[(size_t(y) * sheet.width + pass * tile) * 4],
+                                &img.rgba[size_t(y) * tile * 4], size_t(tile) * 4);
+            }
+            if (!image(sheet)) return fail("Cannot encode the inspection strip");
+            text("Color | clay | active Part wireframe. Same camera. No stage credit.");
+            return content;
+        }
         std::string yaws;
         for (int v = 0; v < views; ++v) {
             cam.yaw = glm::radians(360.0f * float(v) / float(views));

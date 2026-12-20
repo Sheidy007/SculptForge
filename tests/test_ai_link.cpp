@@ -1217,3 +1217,21 @@ TEST(sculpt_review_forms_camera_branch) {
     CHECK(card["source_id"].asNumber() != id);
     std::filesystem::remove(path);
 }
+
+#include "core/Primitives.h"
+TEST(sculpt_review_forms_quad_audit) {
+    CommandRegistry reg;
+    Document d;
+    d.mesh = makeCube(1);
+    auto inspect = [&] { return reg.execute(d, "mesh_check", {{"quality", true}}).message; };
+    auto report = inspect();
+    CHECK(report.find("quads=6 unpaired_triangles=0") != std::string::npos);
+    CHECK(report.find("irregular_vertices=8") != std::string::npos);
+    CHECK(report.find("fold_risk=0") != std::string::npos);
+    d.mesh = makePlane(1);
+    for (auto& p : d.mesh.positions) p.x *= 5;
+    CHECK(inspect().find("edge_ratio_gt4=1") != std::string::npos);
+    d.mesh.quadPartners.clear();
+    CHECK(inspect().find("quads=0 unpaired_triangles=2") != std::string::npos);
+    CHECK(d.undo.undoCount() == 0);
+}

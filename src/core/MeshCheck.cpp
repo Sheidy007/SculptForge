@@ -1395,13 +1395,52 @@ void registerMeshCheckCommands(CommandRegistry& reg) {
     reg.add({"mesh_check",
              "Check the active Part for non-manifold edges, holes, duplicate, degenerate, zero-area and flipped "
              "triangles and isolated points. Changes nothing (mesh_fix repairs).",
-             {},
-             [](Document& doc, const Args&) -> CommandResult {
+             {{"quality", T::Bool, "Audit exported quads, aspect ratio, corner angles and folds. Read only.", false}},
+             [](Document& doc, const Args& args) -> CommandResult {
                  const MeshReport r = checkMesh(doc.mesh);
                  std::string s = r.summary() + " (";
                  for (int i = 0; i < kMeshIssueCount; ++i)
                      s += std::string(i ? " " : "") + meshIssueName(MeshIssue(i)) + "=" + std::to_string(r.count[i]);
                  s += ")";
+                 if (argBool(args, "quality", false)) {
+                     // Use exported polygons, respecting split face groups. A pole
+                     // count has meaning only for a closed pure quad manifold.
+                     const Mesh& m = doc.mesh;
+                     size_t quads = 0, triangles = 0, stretched = 0, skew = 0, folded = 0;
+                     std::vector<uint8_t> degree(m.vertexCount(), 0);
+                     for (uint32_t t = 0; t < m.triangleCount(); ++t) {
+                         glm::uvec4 f;
+                         int n = m.exportFace(t, f);
+                         if (n == 3) ++triangles;
+                         if (n != 4) continue;
+                         ++quads;
+                         double shortest = 1e300, longest = 0;
+                         bool bad = false, flip = false;
+                         glm::dvec3 axis(0);
+                         for (int k = 0; k < 4; ++k) {
+                             if (degree[f[k]] < 255) ++degree[f[k]];
+                             glm::dvec3 p(m.positions[f[k]]);
+                             auto a = glm::dvec3(m.positions[f[(k+1)%4]]) - p;
+                             auto b = glm::dvec3(m.positions[f[(k+3)%4]]) - p;
+                             double aa = glm::dot(a,a), bb = glm::dot(b,b), ab = glm::dot(a,b);
+                             shortest = std::min(shortest, aa);
+                             longest = std::max(longest, aa);
+                             if (!(aa*bb > 0) || ab*ab > .75*aa*bb) bad = true;
+                             auto normal = glm::cross(a,b);
+                             if (!k) axis = normal;
+                             if (!(glm::dot(normal,axis) > 0)) flip = true;
+                         }
+                         if (!(shortest > 0) || longest > 16*shortest) ++stretched;
+                         if (bad) ++skew;
+                         if (flip) ++folded;
+                     }
+                     s += " quads=" + std::to_string(quads) + " unpaired_triangles=" + std::to_string(triangles)
+                        + " edge_ratio_gt4=" + std::to_string(stretched) + " corner_outside_30_150=" + std::to_string(skew)
+                        + " fold_risk=" + std::to_string(folded);
+                     if (quads && !triangles && !r.total())
+                         s += " irregular_vertices=" + std::to_string(std::count_if(degree.begin(), degree.end(),
+                             [](uint8_t v) { return v != 4; }));
+                 }
                  if (const std::string hint = flippedHint(r.count[int(MeshIssue::Flipped)]); !hint.empty()) s += ". " + hint;
                  return {true, s};
              }});
