@@ -273,3 +273,9 @@ A separate mesh follows the guides' taper, roll, twist and mirror at creation.
 It is a snapshot. Keep the guides and regenerate after changing them.
 Each wisp costs 196 triangles, capped at 300k per command. Undo removes the
 new mesh. Use different seeds for successive layers.
+
+### mcp.27
+
+* Find a short list before choosing a brush, e.g. `brush_list {"query":"hair","compact":true,"limit":8}`. Pass a specific brush per stroke. Use Smooth only to relax a surface.
+* Prefer `mane_groom {"names":"Malar fall|Temple arc"}`. Numeric IDs are session-local. Changed geometry requires explicit `original:true` to follow the stored guide. Linked transforms are applied.
+* Use `tube_repath` with a complete list of x,y,z,r control points for one rebuild and one undo instead of moving one point per command.

@@ -1872,7 +1872,9 @@ void registerTubeCommands(CommandRegistry& reg) {
         return params;
     };
     reg.add({"mane_groom","Grow a separate editable mesh of tapered wisps along ribbon or round guides. Keep the guides.",
-        {{"ids",T::String,"Space-separated guide Part IDs.",true},
+        {{"names",T::String,"Exact guide names separated by |. Preferred across project reloads.",false},
+         {"ids",T::String,"Alternatively space-separated current-session guide IDs.",false},
+         {"original",T::Bool,"Explicitly use original guide points even if the mesh was sculpted.",false},
          {"count",T::Number,"Wisps per side per guide, 4..256.",false},
          {"width",T::Number,"Half-width relative to mean radius, 0.005..0.5.",false},
          {"lift",T::Number,"Tip lift relative to mean radius, 0..1.",false},
@@ -1889,7 +1891,23 @@ void registerTubeCommands(CommandRegistry& reg) {
                 return {false,"Invalid groom parameters"};
             b.leaves=int(count);
             b.seed=uint32_t(seed);
-            std::istringstream ids(argString(a,"ids"));
+            std::string raw = argString(a, "ids");
+            if (a.contains("names")) {
+                if (a.contains("ids")) return {false, "Supply only names or ids"};
+                std::istringstream names(argString(a, "names"));
+                std::string name;
+                while (std::getline(names, name, '|')) {
+                    uint32_t found = 0;
+                    for (const auto& part : doc.parts) {
+                        if (part.name != name) continue;
+                        if (found) return {false, "Ambiguous guide: " + name};
+                        found = part.id;
+                    }
+                    if (!found) return {false, "Missing guide: " + name};
+                    raw += std::to_string(found) + " ";
+                }
+            }
+            std::istringstream ids(raw);
             std::vector<uint32_t> seen;
             while (ids>>std::ws && !ids.eof()) {
                 uint32_t id;
@@ -1899,10 +1917,17 @@ void registerTubeCommands(CommandRegistry& reg) {
                 const auto& s=doc.partMesh(doc.partIndex(id)).tube;
                 if (s.points.size()<2 || (s.profile!=Profile::Ribbon && s.profile!=Profile::Round) || !tubeValidate(s).empty())
                     return {false,"Expected a ribbon or round guide"};
+                int index = doc.partIndex(id);
+                if (!argBool(a, "original", false) && !tubeMatchesMesh(doc.partMesh(index)))
+                    return {false, "Mesh diverged from guide: " + doc.parts[index].name + ". Use original=true only for original paths."};
+                size_t first = b.m.positions.size();
                 float edge=std::max(tubeEdgeLength(s),averageRadius(s)*0.1f);
                 b.sweep(s,false,edge,uint32_t(seen.size()));
                 if (s.mirrorX && !b.overflow) b.sweep(tubeMirrored(s),false,edge,uint32_t(seen.size()),-1);
                 if (b.overflow) return {false,"Degenerate guide or groom exceeds 300k triangles"};
+                if (doc.parts[index].moved())
+                    for (size_t v = first; v < b.m.positions.size(); ++v)
+                        b.m.positions[v] = vec3(doc.parts[index].transform * glm::vec4(b.m.positions[v], 1.0f));
             }
             if (seen.empty()) return {false,"Specify guide IDs"};
             auto m=b.finish();
@@ -2021,6 +2046,21 @@ void registerTubeCommands(CommandRegistry& reg) {
                             num(p.position.z) + ") radius " + num(p.radius);
                  }
                  return {true, out};
+             }});
+    reg.add({"tube_repath", "Replace all control points and optionally taper and twist in one rebuild, one undo.",
+             {{"points", T::String, "Space-separated x,y,z,r points.", true},
+              {"twist", T::Number, "Twist in degrees.", false},
+              {"thickness", T::Number, "Ribbon thickness ratio.", false},
+              {"taper_end", T::Number, "Tip taper fraction.", false}},
+             [](Document& doc, const Args& a) -> CommandResult {
+                 auto shape = doc.mesh.tube;
+                 if (shape.empty()) return {false, kNotTube};
+                 shape.points.clear();
+                 std::string err;
+                 if (!parseTubePoints(argString(a, "points"), 0, shape.points, err) || shape.points.size() < 2)
+                     return {false, "Expected two or more x,y,z,r points"};
+                 if (auto e = applyOptions(shape, a); !e.empty()) return {false, e};
+                 return tubeEdit(doc, std::move(shape), "Repath");
              }});
     reg.add({"tube_set_point", "Move and/or resize a control point of the active Tube Part, or resize several at once (indices + radius_scale).",
              {{"index", T::Number, "Point index (0 = the start).", false},

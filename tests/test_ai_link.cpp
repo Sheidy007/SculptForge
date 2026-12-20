@@ -860,6 +860,16 @@ TEST(project_film_round_trip) {
     CHECK(reopened.id==id && reopened.count==2);
     CHECK(restored.projectSettings["sculptCards"][std::to_string(restored.parts[1].id)]["role"].asString() == "mane");
     CHECK(reg.execute(restored,"sculpt_context",{}).message.find("Inspect eyelid")!=std::string::npos);
+    CHECK(reg.execute(restored,"brush_list",{{"query",std::string("hAIR sTRAnds")},{"compact",true},{"limit",1.0}}).message == "Muscle Fibre");
+    CHECK(!reg.execute(restored,"mane_groom",{{"names",std::string("absent")}}).ok);
+    CHECK(reg.execute(restored,"mane_groom",{{"names",restored.parts[1].name}}).ok);
+    CHECK(reg.execute(restored,"undo",{}).ok);
+    restored.selectPart(1);
+    CHECK(reg.execute(restored,"tube_repath",{{"points",std::string("0,0,0,0.02 0,1,0,0.03")}}).ok);
+    CHECK(restored.mesh.tube.points.size() == 2);
+    CHECK(reg.execute(restored,"undo",{}).ok);
+    CHECK(restored.mesh.tube.points.size() == 3);
+    restored.selectPart(0);
     const auto guideId = std::to_string(restored.parts[1].id);
     CHECK(!reg.execute(restored, "mane_groom", {{"ids", guideId + " " + guideId}}).ok);
     CHECK(!reg.execute(restored, "mane_groom", {{"ids", guideId}, {"count", 257.0}}).ok);

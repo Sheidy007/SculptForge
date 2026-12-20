@@ -798,14 +798,33 @@ CommandRegistry::CommandRegistry() {
              }});
     }
 
-    add({"brush_list", "List the custom brushes in the library (brush_library also shows their files).", {},
-         [](Document& doc, const Args&) -> CommandResult {
+    add({"brush_list", "Find sculpt brushes by name, pack, alpha or purpose. Use compact=true for just names.",
+         {{"query", T::String, "Case-insensitive substring, e.g. hair, pinch, clay or pores.", false},
+          {"compact", T::Bool, "Names only.", false},
+          {"offset", T::Number, "Skip this many matches.", false},
+          {"limit", T::Number, "Maximum matches to return.", false}},
+         [](Document& doc, const Args& a) -> CommandResult {
+             auto lower = [](std::string s) {
+                 for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+                 return s;
+             };
+             const auto query = lower(argString(a, "query"));
+             const bool compact = argBool(a, "compact", false);
+             double skip = argNumber(a, "offset", 0), left = argNumber(a, "limit", double(doc.brushes.size()));
+             if (!(skip >= 0 && skip == std::floor(skip) && left >= 0 && left == std::floor(left)))
+                 return {false, "Expected nonnegative integer offset and limit"};
              std::string out;
-             for (size_t i = 0; i < doc.brushes.size(); ++i)
-                 out += (i ? "\n" : "") + std::to_string(i) + ": " + doc.brushes[i].name + " [" +
-                        brushSourceName(doc.brushes[i].origin.source) +
-                        (doc.brushes[i].origin.pack.empty() ? "" : ", " + doc.brushes[i].origin.pack) + "] - " +
-                        doc.brushes[i].description;
+             for (size_t i = 0; i < doc.brushes.size() && left > 0; ++i) {
+                 const auto& b = doc.brushes[i];
+                 if (!query.empty() && lower(b.name + " " + b.origin.pack + " " + b.alpha + " " + b.description).find(query) == std::string::npos)
+                     continue;
+                 if (skip > 0) { --skip; continue; }
+                 if (!out.empty()) out += compact ? " | " : "\n";
+                 if (compact) out += b.name;
+                 else out += std::to_string(i) + ": " + b.name + " [" + brushSourceName(b.origin.source) +
+                             (b.origin.pack.empty() ? "" : ", " + b.origin.pack) + "] - " + b.description;
+                 --left;
+             }
              return {true, out};
          }});
 
