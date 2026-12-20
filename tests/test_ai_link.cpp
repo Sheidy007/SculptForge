@@ -1023,6 +1023,12 @@ TEST(animated_asset_followers) {
     CHECK(reg.execute(d, "skeleton_follow", {{"joint",std::string("Tip")},{"names",std::string("Lock")}}).ok);
     CHECK(reg.execute(d, "skeleton_clip", {{"action",std::string("key")},{"time",0.},{"turns",std::string("Tip,0,25,0")}}).ok);
     CHECK(!d.parts[1].moved());
+    CHECK(!reg.execute(d,"skeleton_extend",{{"joints",std::string("Brow,Head,0,1,0|Tip,Head,0,0,0")}}).ok);
+    CHECK(d.mesh.skin->skeleton->joints.size()==2);
+    CHECK(reg.execute(d,"skeleton_extend",{{"joints",std::string("Brow,Head,0,1,0|Lid,Brow,0,1,1")}}).ok);
+    CHECK(d.mesh.skin->pose.size()==4);
+    CHECK(undoOnce(d) && d.mesh.skin->pose.size()==2);
+    CHECK(redoOnce(d) && d.mesh.skin->pose.size()==4);
     CHECK(reg.execute(d, "skeleton_clip", {{"action",std::string("sample")},{"time",0.}}).ok);
     CHECK(d.parts[1].moved());
     CHECK(reg.execute(d,"skeleton_reset").ok);

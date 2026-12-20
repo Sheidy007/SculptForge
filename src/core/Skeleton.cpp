@@ -720,6 +720,60 @@ void registerSkeletonCommands(CommandRegistry& reg) {
                  return {true, "Bound " + std::to_string(count) + " vertices to " + std::to_string(s.joints.size()) +
                                    " joints"};
              }});
+    reg.add({"skeleton_extend",
+             "Append named controls in bind pose across all Parts of the active figure. Preserves weights and existing keys.",
+             {{"joints", T::String, "name,parentName,x,y,z | ... absolute bind pivots in rig coordinates", true}},
+             [](Document& d, const Args& a) -> CommandResult {
+                 const auto parts = skeletonParts(d);
+                 if (parts.empty()) return {false, "Select a rig"};
+                 auto s = std::make_shared<Skeleton>(*d.mesh.skin->skeleton);
+                 for (int i : parts) {
+                     const auto& rig = *d.partMesh(i).skin;
+                     if (!rig.atBind()) return {false, "Reset pose first"};
+                     for (size_t j = 0; j < s->joints.size(); ++j)
+                         if (rig.skeleton->joints[j].path != s->joints[j].path)
+                             return {false, "Inconsistent figure"};
+                 }
+                 const auto rowsText = argString(a, "joints");
+                 if (rowsText.empty() || rowsText.back() == '|') return {false, "Supply joints"};
+                 std::istringstream rows(rowsText);
+                 std::string row;
+                 while (std::getline(rows, row, '|')) {
+                     std::replace(row.begin(), row.end(), ',', ' ');
+                     std::istringstream in(row);
+                     SkelJoint j;
+                     glm::vec3 p;
+                     std::string parent, tail;
+                     if (!(in >> j.name >> parent >> p.x >> p.y >> p.z) || (in >> tail) ||
+                         j.name.find('/') != std::string::npos || j.name.size() > 64 || s->find(j.name) >= 0 ||
+                         !(glm::length(p) < 1e6f) || s->joints.size() >= 256)
+                         return {false, "Invalid or duplicate control"};
+                     j.parent = s->find(parent);
+                     if (j.parent < 0) return {false, "Unknown parent: " + parent};
+                     j.path = s->joints[j.parent].path + "/" + j.name;
+                     if (j.path.size() > kMaxJointNameBytes) return {false, "Joint path too long"};
+                     j.bind = glm::translate(glm::mat4(1), p);
+                     j.rest = glm::inverse(s->joints[j.parent].bind) * j.bind;
+                     s->joints.push_back(j);
+                 }
+                 s->finalize();
+                 UndoBatchScope batch;
+                 for (int i : parts) {
+                     Mesh& m = d.partMesh(i);
+                     auto rig = std::make_shared<SkinRig>(*m.skin);
+                     rig->skeleton = s;
+                     rig->pose.resize(s->joints.size(), glm::quat(1,0,0,0));
+                     rig->rest.reset();
+                     rig->posedHash = 0;
+                     UndoRecord r;
+                     r.label = "Extend skeleton";
+                     r.skin = std::make_unique<SkinUndo>();
+                     r.skin->rig = m.skin;
+                     m.skin = rig;
+                     d.partUndo(i).push(std::move(r));
+                 }
+                 return {true, "Joints " + std::to_string(s->joints.size())};
+             }});
     reg.add({"skeleton_weight",
              "Blend selected joint into masked vertices in bind pose. Mask 1 receives full strength. Hidden vertices "
              "excluded.",
