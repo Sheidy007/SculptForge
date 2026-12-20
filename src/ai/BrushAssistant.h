@@ -18,7 +18,7 @@ namespace sf::ai {
 struct AiSettings {
     // Preferences > AI > Enable AI features (ai/AiPolicy.h: SF_AI=off wins over it).
     bool enabled = true;
-    // Preferences > AI > Let AI tools control this window (live mode, link/AiLink.h): off unless the user turns it on.
+    // Preferences > AI > Let AI tools control this window (live mode, link/AiLink.h): opt-in except in the Android ADB build.
     bool liveControl = false;
     // Free: Pollinations' anonymous OpenAI-compatible endpoint (open models, no
     // key), falling back to a local Ollama if it is running.
@@ -72,6 +72,7 @@ struct AiSettings {
     // Stored in the user's config directory with owner-only permissions, without the keys.
     bool save(const std::string& path, std::string& error) const;
     static AiSettings load(const std::string& path);
+    static AiSettings load(const std::string& path, bool localBridge);
 };
 
 struct ChatMessage {

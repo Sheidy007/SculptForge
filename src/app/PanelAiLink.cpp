@@ -368,7 +368,10 @@ void App::drawAiLinkPrefs() {
     if (ImGui::Checkbox(tr("Let AI tools control this window##prefs.ai_live"), &on)) setAiLiveControl(on);
     ui::HelpAction(*this, "prefs.ai_live");
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    ImGui::TextWrapped("%s", tr("An AI tool on this computer can ask to work in this window while you watch. You approve "
+    if (ai::localBridgeAvailable())
+        ImGui::TextWrapped("%s", tr("This Android build allows local ADB tools to control this window without a pairing code. "
+                                    "Turn this off to disconnect and block new connections. The choice is saved."));
+    else ImGui::TextWrapped("%s", tr("An AI tool on this computer can ask to work in this window while you watch. You approve "
                                 "it with a 6-digit code. Every step lands in Undo. Files outside the project, scripts and "
                                 "the network ask you first. What it sees goes to that tool's AI service. Nothing listens "
                                 "on the network. To set up your tool: Help > Connect an AI tool."));

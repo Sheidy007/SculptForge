@@ -31,7 +31,7 @@ jobs:
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_BASEDIR: ${{ github.workspace }}
-      CCACHE_MAXSIZE: 1G
+      CCACHE_MAXSIZE: 1500M
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -49,7 +49,7 @@ jobs:
       - name: Configure core regression tests
         run: cmake -S . -B build-mcp-tests -G Ninja -DCMAKE_BUILD_TYPE=Release -DSCULPTFORGE_BUILD_APP=ON -DSCULPTFORGE_BUILD_TESTS=ON -DSCULPTFORGE_USE_SYSTEM_SDL=OFF -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache
       - name: Compile native tests
-        run: cmake --build build-mcp-tests --target sculptforge_tests --parallel 4
+        run: cmake --build build-mcp-tests --target sculptforge_bridge_tests --parallel "$(nproc)"
       - name: Save linux compiler cache
         if: always() && !cancelled()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -61,7 +61,7 @@ jobs:
         if: always() && !cancelled()
         run: ccache -s
       - name: Run targeted tests
-        run: build-mcp-tests/sculptforge_tests texture_project_reference reference_agent_calibration_and_brush_controls ai_link_policy ai_link_authorized_local_without_approval ai_link_local_workspace_policy ai_switch_local_live_without_http
+        run: build-mcp-tests/sculptforge_bridge_tests ai_switch_local_bridge_default agent_context_and_part_id texture_project_reference reference_agent_calibration_and_brush_controls ai_link_policy ai_link_authorized_local_without_approval ai_link_local_workspace_policy ai_switch_local_live_without_http
   apk:
     needs: preflight
     runs-on: ubuntu-24.04
@@ -69,7 +69,7 @@ jobs:
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_BASEDIR: ${{ github.workspace }}
-      CCACHE_MAXSIZE: 1G
+      CCACHE_MAXSIZE: 1500M
       CMAKE_CXX_COMPILER_LAUNCHER: ccache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -90,9 +90,11 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         continue-on-error: true
         with:
-          path: ~/.gradle/caches/modules-2
-          key: sf-mcp-gradle-v1-${{ hashFiles('android/**/*.gradle', 'android/gradle.properties') }}
-          restore-keys: sf-mcp-gradle-v1-
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/build-cache-1
+          key: sf-mcp-gradle-v2-${{ hashFiles('android/**/*.gradle', 'android/gradle.properties', 'android/app/src/**') }}
+          restore-keys: sf-mcp-gradle-v2-
       - name: Build ARM64 local fork APK with explicit ADB bridge
         shell: bash
         run: |
@@ -113,8 +115,10 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         continue-on-error: true
         with:
-          path: ~/.gradle/caches/modules-2
-          key: sf-mcp-gradle-v1-${{ hashFiles('android/**/*.gradle', 'android/gradle.properties') }}
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/build-cache-1
+          key: sf-mcp-gradle-v2-${{ hashFiles('android/**/*.gradle', 'android/gradle.properties', 'android/app/src/**') }}
       - name: Verify local fork configuration
         shell: bash
         run: |

@@ -1275,6 +1275,14 @@ endif()
 
 # --- Tests ---
 if(SCULPTFORGE_BUILD_TESTS)
+  # Fast Android bridge CI only. Keep the full test executable and ctest shards intact.
+  add_executable(sculptforge_bridge_tests EXCLUDE_FROM_ALL
+    tests/test_main.cpp tests/test_ai_link.cpp tests/test_ai_switch.cpp
+    tests/test_reference.cpp tests/test_texture.cpp)
+  target_compile_definitions(sculptforge_bridge_tests PRIVATE SF_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+  target_link_libraries(sculptforge_bridge_tests PRIVATE
+    sculptforge_core sculptforge_ai sculptforge_phone sculptforge_mcp sculptforge_appshared)
+
   # tests/test_main.cpp plus every tests/test_*.cpp (add a file to add tests; see tests/TestHarness.h).
   file(GLOB SCULPTFORGE_TEST_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_*.cpp)
   add_executable(sculptforge_tests ${SCULPTFORGE_TEST_SOURCES})

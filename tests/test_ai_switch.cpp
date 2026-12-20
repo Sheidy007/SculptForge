@@ -14,6 +14,7 @@
 
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 
 using namespace sf;
 using namespace sf::ai;
@@ -62,6 +63,27 @@ TEST(ai_switch_saved_in_ai_json) {
     std::string err;
     CHECK(s.save(path, err));
     CHECK(!AiSettings::load(path).enabled);
+    std::filesystem::remove(path);
+}
+
+TEST(ai_switch_local_bridge_default) {
+    const std::string path = tempPath("sf_local_bridge_default.json");
+    std::filesystem::remove(path);
+    CHECK(AiSettings::load(path, true).liveControl);
+    CHECK(!AiSettings::load(path, false).liveControl);
+    std::ofstream(path) << "{}";
+    CHECK(AiSettings::load(path, true).liveControl);
+    CHECK(!AiSettings::load(path, false).liveControl);
+    AiSettings settings = AiSettings::load(path, true);
+    settings.liveControl = false;
+    std::string err;
+    CHECK(settings.save(path, err));
+    CHECK(!AiSettings::load(path, true).liveControl);
+    settings.liveControl = true;
+    CHECK(settings.save(path, err));
+    CHECK(AiSettings::load(path, true).liveControl);
+    std::ofstream(path) << "{broken";
+    CHECK(!AiSettings::load(path, true).liveControl);
     std::filesystem::remove(path);
 }
 

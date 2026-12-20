@@ -127,7 +127,9 @@ void App::registerAiActions() {
         live.id = "prefs.ai_live";
         live.label = "Let AI tools control this window";
         live.palette = "Preferences > AI";
-        live.description = "Live mode: an AI tool on this computer (sculptforge-cli --mcp --attach) can ask to sculpt in this "
+        live.description = ai::localBridgeAvailable()
+            ? "Local ADB tools can control this window without a pairing code. Turn off to block connections."
+            : "Live mode: an AI tool on this computer (sculptforge-cli --mcp --attach) can ask to sculpt in this "
                            "window while you watch. You approve each connection; files outside the project, scripts and "
                            "the network ask first. Nothing listens on the network.";
         live.run = [this] { setAiLiveControl(!aiSettings_.liveControl); };

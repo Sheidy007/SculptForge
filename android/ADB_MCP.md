@@ -2,7 +2,7 @@
 
 [План работ, критерии проверки и пример для Android MCP Agent](AI_SCULPT_PLAN.md)
 
-The Android MCP controlling the phone can use SculptForge's own named tools, not just tap coordinates. The bridge is a local ContentProvider transport to the existing AI Live Unix-domain socket. It uses Android's shell UID and DUMP permission; no TCP port, root, storage permission, background network service, or general-purpose Android code execution is added. The component is disabled in normal builds and cannot be enabled by the store build script. AI Live must be enabled in the app, the user must approve pairing, and the existing file, script, network and studio-policy checks remain in effect. The local fork is a separate non-membership build; it never claims an entitlement to upstream paid services.
+The Android MCP controlling the phone can use SculptForge's own named tools, not just tap coordinates. The bridge is a local ContentProvider transport to the existing AI Live Unix-domain socket. It uses Android's shell UID and DUMP permission; no TCP port, root, storage permission, background network service, or general-purpose Android code execution is added. The component is disabled in normal builds and cannot be enabled by the store build script. In the explicit Android bridge build AI Live defaults to on. The existing file, script, network and studio-policy checks remain in effect. The local fork is a separate non-membership build; it never claims an entitlement to upstream paid services.
 
 ## Build
 
@@ -12,11 +12,11 @@ From an Android SDK/NDK build environment:
 scripts/android-build.sh --local-fork --adb-bridge --abi arm64-v8a
 ```
 
-This is the independently built GPL local edition, with the upstream member sign-in, store billing/gate, membership prompts and upstream update check disabled at build time. No member token is created or faked, and upstream server access is unchanged. The normal release, members, Play and store build options remain unchanged. AI Live still requires explicit enablement and pairing. CI builds this local edition unsigned, then signs it using a dedicated deterministic public test key (signing/generate-local-public-test-key.py). The pinned SHA-256 certificate is `767a20a1ea01fd681003d3e6a6116bbc7be0a7c624b2c99a1f263ab57c3bce44`. This key is distinct from Android MCP Agent's key; anyone can reproduce it, so it is only for trusted development builds and is not a secure production signing identity. Verify the APK's source and SHA-256 before installing. Never grant signature-based trust solely on the basis of this certificate. A private production signing key should be used for distribution. The earlier random debug-key APK requires a one-time reinstall if its signature differs; export/backup projects before uninstalling. Future builds signed with this same certificate and matching package ID support in-place updates. Other build flavors' signing is unchanged.
+This is the independently built GPL local edition, with the upstream member sign-in, store billing/gate, membership prompts and upstream update check disabled at build time. No member token is created or faked, and upstream server access is unchanged. The normal release, members, Play and store build options remain unchanged. The authorized local bridge does not prompt for a pairing code. CI builds this local edition unsigned, then signs it using a dedicated deterministic public test key (signing/generate-local-public-test-key.py). The pinned SHA-256 certificate is `767a20a1ea01fd681003d3e6a6116bbc7be0a7c624b2c99a1f263ab57c3bce44`. This key is distinct from Android MCP Agent's key; anyone can reproduce it, so it is only for trusted development builds and is not a secure production signing identity. Verify the APK's source and SHA-256 before installing. Never grant signature-based trust solely on the basis of this certificate. A private production signing key should be used for distribution. The earlier random debug-key APK requires a one-time reinstall if its signature differs; export/backup projects before uninstalling. Future builds signed with this same certificate and matching package ID support in-place updates. Other build flavors' signing is unchanged.
 
 ## Phone MCP transport
 
-Enable Preferences > AI > Let AI tools control this window in SculptForge, then leave its window open. The following commands run **inside** the authorized Android shell; they do not require a computer or switching apps.
+Open SculptForge and leave its window open. The ADB build enables local AI Live on first launch and when an older settings file lacks the liveControl key. Any saved off setting remains off across restarts and upgrades. To revoke or restore access use Preferences > AI > Let AI tools control this window. The following commands run **inside** the authorized Android shell; they do not require a computer or switching apps.
 
 ```sh
 URI=content://org.sculptforge.app.adbbridge
@@ -33,7 +33,7 @@ send '{"hello":"sculptforge-live","v":1,"client":"Android MCP"}'
 content read --uri "$URI/reply"
 ```
 
-The response is `{"pairing":"waiting"}`. Approve the dialog in the app. Read the next reply to confirm `paired:true`. Alternatively send the six-digit code the user explicitly supplies. Do not read or store a resume secret in public logs. A paired client sends ordinary MCP tool messages:
+Confirm `paired:true` in the local bridge response. Do not read or store a resume secret in public logs. A paired client sends ordinary MCP tool messages:
 
 ```sh
 send '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
@@ -54,7 +54,7 @@ The PNG can be returned by the phone MCP's file reader (for example adb_pull if 
 - Send one request, wait for its response, and check `result.isError` and request id before the next edit. `queued` is not an execution result.
 - `/reply` returns a complete JSON line, up to 64 MiB. `/image` extracts the first PNG from a reply up to 12 MiB. Each complete-line read has a 65-second deadline; a partial or timed-out line closes the socket. For long jobs, use `content call --method poll` on the same URI instead: it returns `waiting` or a base64 chunk of at most 6144 bytes; concatenate decoded bytes until a newline. Do not mix chunk polling with a complete-line read midway through a reply.
 - The bridge accepts up to 64 KiB per request and one queued write. The phone MCP may have a smaller shell command argument limit. Split long sculpt strokes into intentional separate requests or use a staged input file; don't automatically repeat a mutation after a timeout.
-- `content call --uri "$URI" --method close` closes the transport. Use the app's Disconnect control or disable AI Live to revoke pairing and any session grants. The normal pairing and reconnect rules are still used.
+- `content call --uri "$URI" --method close` closes the transport. Use the app's Disconnect control or disable AI Live to revoke pairing and any session grants. Disconnect ends the current session. Turning off AI Live also blocks new sessions.
 - `scripts/sf-adb-live.sh` is a convenience wrapper for these commands. It runs on Android under shell, not as the app or root.
 
 ## Reference-guided native sculpting
@@ -87,7 +87,7 @@ Blender-style iteration works by calling geometry operations, reading measuremen
 ## Validation checklist
 
 - A normal APK has the provider disabled; an explicit bridge APK enables it. Verify that the shell has DUMP and a normal unprivileged app cannot open it.
-- Opening while AI Live is disabled fails. A connected but unpaired client cannot list or mutate tools. Approve, list tools, read scene_overview, capture a PNG, run a short undoable edit, undo, disconnect, and verify another command is refused.
+- Opening while AI Live is disabled fails. A connected but unpaired client cannot list or mutate tools. After a successful authorized hello, list tools, read scene_overview, capture a PNG, run a short undoable edit, undo, disconnect, and verify another command is refused.
 - Verify Android app lifecycle and screen rotation with active pairing; verify a failed or interrupted reply never triggers automatic replay.
 - The native regression cases in tests/test_texture.cpp exercise orientation, source transparency, undo/redo, self-occlusion and masks. Run the project's `sculptforge_tests texture_project_reference` on a configured build.
 - No Android SDK/device test is implied merely by adding these sources; the APK and device smoke test must pass before use.

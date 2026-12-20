@@ -242,6 +242,10 @@ bool AiSettings::save(const std::string& path, std::string& error) const {
 }
 
 AiSettings AiSettings::load(const std::string& path) {
+    return load(path, localBridgeAvailable());
+}
+
+AiSettings AiSettings::load(const std::string& path, bool localBridge) {
     // Settings from before the rename (OpenSculpt) move over on first use.
     if (const size_t at = path.find("SculptForge"); at != std::string::npos) {
         std::string legacy = path;
@@ -254,12 +258,20 @@ AiSettings AiSettings::load(const std::string& path) {
         }
     }
     std::ifstream f(utf8Path(path), std::ios::binary);
-    if (!f) return defaults(Provider::Free);
+    if (!f) {
+        AiSettings settings = defaults(Provider::Free);
+        std::error_code ec;
+        // An unreadable file might contain an explicit opt-out.
+        settings.liveControl = localBridge && !std::filesystem::exists(utf8Path(path), ec) && !ec;
+        return settings;
+    }
     std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     Json j;
     std::string err;
-    if (!Json::parse(text, j, err)) return defaults(Provider::Free);
-    return fromJson(j);
+    if (!Json::parse(text, j, err) || !j.isObject()) return defaults(Provider::Free);
+    AiSettings settings = fromJson(j);
+    if (localBridge && !j.has("liveControl")) settings.liveControl = true;
+    return settings;
 }
 
 std::string defaultAiSettingsPath() {
