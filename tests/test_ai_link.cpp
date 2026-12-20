@@ -1343,3 +1343,51 @@ TEST(sculpt_review_forms_anvil_restore) {
     CHECK(d.mesh.layers.empty());
 }
 #endif
+
+TEST(animated_asset_roundtrip_surface_recovery) {
+    CommandRegistry reg;
+    Document d;
+    auto run = [&](const std::string& name, const Args& args = Args{}) {
+        const auto r = reg.execute(d, name, args);
+        if (!r.ok) std::cerr << name << ": " << r.message << "\n";
+        CHECK(r.ok);
+    };
+    d.setMesh(makePlane(5), "Source");
+    run("uv_auto", {{"resolution",1024.}});
+    run("texture_create", {{"size",std::string("1k")}});
+    run("paint_fill", {{"color",std::string("#bb3344")}});
+    run("skeleton_bind", {{"joints",std::string("Head,-1,0,0,0,1|Jaw,0,0,0,0,1")},{"rigid",std::string("Jaw")}});
+    const double id = d.activePartInfo().id;
+    d.addPart(makePlane(8), "Target", true, 1);
+    run("uv_auto", {{"resolution",1024.}});
+    d.mesh.ensureColors();
+    run("skeleton_bind", {{"source_id",id},{"rigid",std::string("Head")}});
+    CHECK(!reg.execute(d,"skeleton_transfer",{{"source_id",id},{"distance",.1},{"group",432.}}).ok);
+    CHECK(!reg.execute(d,"texture_reproject",{{"source_id",id},{"distance",.1},{"group",432.}}).ok);
+    CHECK(!d.mesh.texture);
+    run("texture_reproject",{{"source_id",id},{"distance",.1}});
+    CHECK(d.mesh.texture && d.mesh.texture->ignoreVertexColor && d.mesh.texture->layers.size()==1);
+    auto c = sampleTexture(*d.mesh.texture,(d.mesh.uvs[0]+d.mesh.uvs[1]+d.mesh.uvs[2])/3.f);
+    CHECK(c.x>c.z && c.z>c.y);
+    CHECK(undoOnce(d) && !d.mesh.texture);
+    run("skeleton_transfer",{{"source_id",id},{"distance",.1}});
+    CHECK(d.mesh.skin->weights->joints[0].x == 1);
+    CHECK(undoOnce(d) && d.mesh.skin->weights->joints[0].x == 0);
+    const int i = d.mesh.addLayer("crease");
+    auto& l = d.mesh.layers[i];
+    l.delta[0] = glm::vec3(0,.02f,0);
+    d.mesh.setLayerWeight(i,0);
+    const auto rest = d.mesh.positions[0];
+    run("skeleton_driver", {{"layer",std::string("crease")},{"joint",std::string("Jaw")},{"end",40.}});
+    run("skeleton_pose",{{"joint",std::string("Jaw")},{"rotate",std::string("20,0,0")}});
+    CHECK(std::abs(d.mesh.layers[i].weight-.5f)<.001f);
+    CHECK(std::abs(d.mesh.positions[0].y-rest.y-.01f)<.0001f);
+    CHECK(undoOnce(d) && d.mesh.layers[i].weight==0);
+    CHECK(d.mesh.positions[0]==rest);
+    CHECK(redoOnce(d) && std::abs(d.mesh.layers[i].weight-.5f)<.001f);
+    run("skeleton_reset");
+    CHECK(d.mesh.positions[0]==rest);
+    run("skeleton_clip",{{"action",std::string("key")},{"turns",std::string("Jaw,50,0,0")},{"time",0.}});
+    run("skeleton_clip",{{"action",std::string("sample")},{"time",0.}});
+    CHECK(d.mesh.layers[i].weight==1);
+}

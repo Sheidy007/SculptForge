@@ -23,6 +23,7 @@
 #include "core/SculptWorkspace.h"
 #include "core/PartArray.h"
 #include "core/Texture.h"
+#include "core/Skeleton.h"
 #include <map>
 
 #include "app/I18n.h"
@@ -1186,9 +1187,13 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
                 tips.push("stroke_sequence");
             } else if (stage == 8) {
                 tips.push(doc_.mesh.hasUvs() ? "texture_views" : "uv_auto");
+                if (doc_.mesh.hasUvs()) tips.push("texture_reproject");
                 tips.push("uv_sheet");
             } else if (stage == 9) {
                 tips.push("skeleton_info");
+                tips.push("skeleton_transfer");
+                tips.push("skeleton_driver");
+                tips.push("sculpt_sections");
                 tips.push("skeleton_clip");
             } else {
                 tips.push("asset_check");
@@ -1973,35 +1978,69 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok, Image*
     if (name == "sculpt_sections") {
         const auto& m = doc_.mesh;
         auto b = m.bounds();
-        float scale = std::max(b.extent().x, b.extent().z);
-        if (!b.valid() || !(scale > 0 && b.extent().y > 0)) return fail("No solid extent");
+        auto axis = argString(args, "axis", "y");
+        auto channel = argString(args, "channel", "outline");
+        auto at = std::string("xyz").find(axis);
+        if (!b.valid() || axis.size() != 1 || at > 2) return fail("Supply axis x, y or z and a nonempty mesh");
+        const int cut = int(at), u = cut == 0 ? 2 : 0, v = cut == 1 ? 2 : 1;
+        const int joint = channel == "weight" && skinFits(m) ? m.skin->skeleton->find(argString(args,"joint")) : -1;
+        if (channel != "outline" && channel != "mask" && joint < 0)
+            return fail("Choose outline, mask or weight with a valid joint on a bound Part");
+        glm::vec3 center = b.center();
+        const bool detail = args.contains("center");
+        if (detail && (!parseVec3(argString(args,"center"),center) || !std::isfinite(glm::length(center))))
+            return fail("Supply local center x,y,z");
+        float scale = float(argNumber(args, "radius", .5*std::max(b.extent()[u], b.extent()[v]))) * 2.f;
+        if (!(scale > 1e-7f && std::isfinite(scale))) return fail("Invalid radius");
+        const int side = detail ? 512 : 200, count = detail ? 1 : 5;
         Image img;
-        img.width = 1000;
-        img.height = 200;
-        img.rgba.assign(4 * 200000, 255);
-        for (int k = 0; k < 5; k++) {
-            float y = b.min.y + (k + .5f) * b.extent().y / 5;
+        img.width = side * count;
+        img.height = side;
+        img.rgba.assign(4 * img.width * img.height, 255);
+        auto value = [&](uint32_t index) {
+            if (channel == "mask") return m.maskAt(index);
+            float weight = 0;
+            if (joint >= 0) {
+                const auto& w = *m.skin->weights;
+                for (int k = 0; k < 4; ++k)
+                    if (w.joints[index][k] == joint) weight += w.weights[index][k];
+            }
+            return weight;
+        };
+        for (int k = 0; k < count; ++k) {
+            const float plane = detail ? center[cut] : b.min[cut] + (k+.5f)*b.extent()[cut]/count;
             for (uint32_t i = 0; i < m.triangles.size(); ++i) {
                 if (m.triangleHidden(i)) continue;
                 auto tri = m.triangles[i];
-                glm::vec2 pts[2];
-                int count = 0;
-                for (int j = 0; j < 3; j++) {
-                    auto a = m.positions[tri[j]], c = m.positions[tri[(j + 1) % 3]];
-                    if ((a.y < y) == (c.y < y)) continue;
-                    auto p = glm::mix(a, c, (y - a.y) / (c.y - a.y)) - b.center();
-                    pts[count++] = glm::vec2(p.x, p.z) * (190 / scale) + glm::vec2(100 + k * 200, 100);
+                glm::vec3 pts[2];
+                int n = 0;
+                for (int j = 0; j < 3; ++j) {
+                    auto ia = tri[j], ib = tri[(j+1)%3];
+                    auto a = m.positions[ia], c = m.positions[ib];
+                    if ((a[cut] < plane) == (c[cut] < plane)) continue;
+                    float t = (plane-a[cut])/(c[cut]-a[cut]);
+                    auto p = (glm::mix(a,c,t)-center)*(.95f*side/scale);
+                    pts[n++] = {p[u]+side*.5f, (cut == 1 ? p[v] : -p[v])+side*.5f, glm::mix(value(ia),value(ib),t)};
                 }
-                if (count != 2) continue;
-                int n = 1 + int(glm::length(pts[1] - pts[0]) * 2);
-                for (int j = 0; j <= n; j++) {
-                    auto p = glm::mix(pts[0], pts[1], float(j) / n);
-                    if (p.x >= 0 && p.x < 1000 && p.y >= 0 && p.y < 200)
-                        std::memset(&img.rgba[4 * (int(p.y) * 1000 + int(p.x))], 20, 3);
+                if (n != 2) continue;
+                float length = glm::length(glm::vec2(pts[1]-pts[0]));
+                if (!std::isfinite(length)) continue;
+                int samples = 1 + int(std::min(2*length, 8.f*side));
+                for (int j = 0; j <= samples; ++j) {
+                    auto p = glm::mix(pts[0],pts[1],float(j)/samples);
+                    if (!(p.x >= 0 && p.x < side && p.y >= 0 && p.y < side)) continue;
+                    auto color = channel == "outline" ? glm::vec3(20) :
+                        glm::mix(glm::vec3(20,68,160),glm::vec3(245,58,18),glm::clamp(p.z,0.f,1.f));
+                    for (int dy = 0; dy <= int(detail) && int(p.y)+dy < side; ++dy)
+                        for (int dx = 0; dx <= int(detail) && int(p.x)+dx < side; ++dx) {
+                            auto pos = 4*((int(p.y)+dy)*img.width+int(p.x)+dx+k*side);
+                            for (int c = 0; c < 3; ++c) img.rgba[pos+c] = uint8_t(color[c]);
+                        }
                 }
             }
         }
-        text("Active mesh local Y 10%,30%,50%,70%,90% left to right. +Z down.");
+        text("Local "+axis+(detail ? " through center" : " 10/30/50/70/90%") +
+             (cut == 1 ? ", +Z down" : ", +Y up") + (channel == "outline" ? "" : ", blue=0 red=1"));
         if (!image(img)) return fail("Cannot encode sections");
         return content;
     }

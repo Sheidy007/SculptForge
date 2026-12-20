@@ -183,7 +183,11 @@ void UndoStack::apply(UndoRecord& r, Mesh& mesh, BVH& bvh) {
     }
     if (r.micro) r.micro->swapWith(mesh); // (the base doesn't move: no BVH work)
     if (r.sets) std::swap(mesh.selectionSets, r.sets->list);
-    if (r.skin) std::swap(mesh.skin, r.skin->rig);
+    if (r.skin) {
+        std::swap(mesh.skin, r.skin->rig);
+        for (auto& [i, weight] : r.skin->driven)
+            if (i < mesh.layers.size()) std::swap(mesh.layers[i].weight, weight);
+    }
     if (r.frame) std::swap(*r.frame, mesh.frame);
     if (r.mesh) {
         std::swap(*r.mesh, mesh);
@@ -216,6 +220,11 @@ void UndoStack::apply(UndoRecord& r, Mesh& mesh, BVH& bvh) {
         // Refits only grow boxes: after moving much of the mesh (a transform), tighten the whole tree instead.
         if (r.positions.indices.size() * 4 > mesh.vertexCount()) bvh.refitAll(mesh);
         else bvh.refit(mesh, r.positions.indices);
+    }
+    if (r.skin && !r.skin->driven.empty()) {
+        mesh.evaluateAll();
+        mesh.recomputeAllNormals();
+        bvh.refitAll(mesh);
     }
     if (!r.mask.empty()) {
         r.mask.swapWith(mesh.ensureMask());

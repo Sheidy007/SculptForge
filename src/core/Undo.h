@@ -127,6 +127,8 @@ struct SelectionSetsUndo {
 
 // The skeleton before a pose (core/Skeleton.h): applying swaps it with the mesh's (shared, immutable).
 struct SkinUndo {
+    // Sparse pose-driven layer values to restore even outside the rotating branch.
+    std::vector<std::pair<size_t, float>> driven;
     std::shared_ptr<const SkinRig> rig;
 };
 

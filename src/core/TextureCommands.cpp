@@ -9,6 +9,8 @@
 #include "core/Texture.h"
 #include "core/TextureProjection.h"
 #include "core/TextureTransfer.h"
+#include "core/SurfaceQuery.h"
+#include "core/Skeleton.h"
 #include "core/Undo.h"
 #include "core/VertexPaint.h"
 
@@ -243,6 +245,10 @@ CommandResult projectTexture(Document& doc, const Args& a) {
             UndoRecord undo = captureTexture(m, "Project Reference Texture");
             if (!existing) m.texture = makeTexture(w, h);
             PaintTexture& tex = *m.texture;
+            if (!existing && a.contains("source_id") && m.hasColors()) {
+                vertexpaintToTexture(m);
+                tex.ignoreVertexColor = true;
+            }
             const int layer = addTextureLayer(tex, argString(a, "layer", "Projection " + source));
             tex.layers[size_t(layer)].rgba = std::move(pixels);
             compositeTextureAll(tex);
@@ -260,6 +266,52 @@ CommandResult projectTexture(Document& doc, const Args& a) {
         }
         return {true, "Projected " + std::to_string(painted) + " UV texels from " + source + " into a new layer"};
     };
+    if (a.contains("source_id")) {
+        double id = argNumber(a, "source_id", 0), g = argNumber(a, "group", -1);
+        float limit = float(argNumber(a, "distance", 0));
+        if (!(id >= 1 && id <= UINT32_MAX && std::floor(id) == id && limit > 0 && std::isfinite(limit)
+              && g >= -1 && g <= UINT32_MAX && std::floor(g) == g)) return {false, "Invalid source, distance or group"};
+        int idx = doc.partIndex(uint32_t(id));
+        if (idx < 0 || idx == doc.activePart || doc.parts[idx].moved() || doc.activePartInfo().moved())
+            return {false, "Use distinct Parts with baked placement"};
+        const Mesh& src = doc.partMesh(idx);
+        if (!hasTexture(src) || !src.hasUvs() || !src.triangleCount()) return {false, "Source needs a UV texture"};
+        if ((src.skin && !src.skin->atBind()) || (m.skin && !m.skin->atBind()))
+            return {false, "Return both Parts to bind pose"};
+        if (existing && m.hasColors() && !m.texture->ignoreVertexColor)
+            return {false, "Check vertex tint first. Use texture_ignore_vertex_color to avoid double tint"};
+        TriangleBVH tree;
+        tree.build(src);
+        PaintTexture coverage;
+        coverage.width = w;
+        coverage.height = h;
+        std::vector<uint8_t> pixels(size_t(w)*h*4);
+        size_t painted = 0;
+        projectionTiles(m, coverage, [&](uint32_t tri, float a0, float a1, float a2, int x, int y) {
+            if (m.triangleHidden(tri) || (g >= 0 && m.facegroupAt(tri) != uint32_t(g))) return;
+            auto t = m.triangles[tri];
+            float alpha = std::clamp(1.f-a0*m.maskAt(t.x)-a1*m.maskAt(t.y)-a2*m.maskAt(t.z),0.f,1.f);
+            if (alpha <= 0) return;
+            auto p = m.positions[t.x], q = m.positions[t.y], r = m.positions[t.z];
+            auto n = glm::cross(q-p, r-p);
+            if (!(glm::length(n)>0)) return;
+            FacingFilter face{glm::normalize(n), .35f};
+            SurfaceHit hit;
+            if (!tree.closestPoint(a0*p+a1*q+a2*r,limit,hit,&face)) return;
+            auto base = size_t(hit.prim)*3;
+            auto b = hit.bary;
+            auto uv = src.uvs[base]*b.x + src.uvs[base+1]*b.y + src.uvs[base+2]*b.z;
+            if (!std::isfinite(uv.x) || !std::isfinite(uv.y)) return;
+            auto color = linearToSrgb(sampleTexture(*src.texture,uv));
+            auto out = pixels.data() + 4*(size_t(y)*w+x);
+            for (int k = 0; k < 3; ++k) out[k] = uint8_t(std::lround(255*std::clamp(color[k],0.f,1.f)));
+            float falloff = 1.f-glm::smoothstep(.7f*limit,limit,hit.distance);
+            out[3] = uint8_t(std::lround(255.f*alpha*falloff*opacity));
+            if (out[3]) ++painted;
+        });
+        if (painted) extendProjection(coverage,pixels);
+        return commit(std::move(pixels),painted,doc.parts[idx].name);
+    }
     if (a.contains("indices")) {
         std::vector<workspace::Plane> refs;
         if (!workspace::planes(doc, a, refs, false) || refs.size() > 3 || !doc.activePartInfo().visible)
@@ -703,6 +755,16 @@ void registerTextureCommands(CommandRegistry& reg) {
                  return {true, "Texture copied into the vertex paint of " + std::to_string(m.vertexCount()) + " vertices"};
              }});
 
+    reg.add({"texture_reproject",
+             "Restore Base Color from a source Part onto rebuilt UVs in a new layer. Distance feather, normal rejection, "
+             "group and mask protect new surfaces. On first use, bake target vertex paint underneath.",
+             {{"source_id", T::Number, "Source UV Part at bind (can be hidden)", true},
+              {"distance", T::Number, "Maximum local projection distance", true},
+              {"group", T::Number, "Target face group only", false},
+              {"size", T::String, "New texture only: 1024, 2048 or 4096", false},
+              {"layer", T::String, "Destination layer name", false},
+              {"opacity", T::Number, "Opacity 0..1", false}},
+             projectTexture});
     reg.add({"texture_views",
              "Bake calibrated scene images to a new UV layer with masks, self-occlusion and view-angle blending.",
              {{"indices", T::String, "Space-separated reference indices (1..3)", true},

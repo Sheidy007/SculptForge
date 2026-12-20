@@ -774,7 +774,12 @@ Json mcpLiveTools() {
         {{"mode", schemaProp("string",
                              "wire, coverage, base_color, roughness, metallic, normal, height, ao, emissive, opacity")},
          {"size", schemaProp("number", "128..768 preview, default 512")}}));
-    tools.push(liveTool("sculpt_sections", "Five horizontal sections of the active mesh in local space.", {}));
+    tools.push(liveTool("sculpt_sections", "Inspect active mesh interior. Five slices or one through local center. Blue 0, red 1.",
+        {{"axis", schemaProp("string","Normal x, y (default) or z")},
+         {"channel", schemaProp("string","outline, mask or weight")},
+         {"joint", schemaProp("string","Bone name for weight")},
+         {"center", schemaProp("string","Local x,y,z for a single 512px section")},
+         {"radius", schemaProp("number","Positive local half-width")}}));
     tools.push(liveTool(
         "frame_pick",
         "Intersect a named review frame with visible mesh Parts. Return occlusion, world hit and a "

@@ -15,6 +15,7 @@
 #include "core/Parallel.h"
 #include "core/PathStroke.h"
 #include "core/Symmetry.h"
+#include "core/SurfaceQuery.h"
 #include "core/Undo.h"
 
 #include <glm/gtc/matrix_transform.hpp>
@@ -494,6 +495,36 @@ std::vector<int> skeletonParts(const Document& doc) {
     return out;
 }
 
+// Driver curves are keyed by stable names. Part IDs are session-local.
+static std::string driverKey(const Skeleton& skel, const Part& p) {
+    return std::to_string(skel.figure) + "/" + p.name;
+}
+
+static void applyDrivers(const Json& drivers, Mesh& m, BVH& bvh, UndoRecord& r) {
+    if (!r.skin || !drivers.isObject()) return;
+    for (size_t i = 0; i < m.layers.size(); ++i) {
+        auto& layer = m.layers[i];
+        const auto& spec = drivers[layer.name];
+        if (!spec.isObject()) continue;
+        int j = m.skin->skeleton->find(spec["joint"].asString());
+        auto axis = std::string("xyz").find(spec["axis"].asString());
+        double start = spec["start"].asNumber(), end = spec["end"].asNumber();
+        if (j < 0 || axis > 2 || start == end || spec["axis"].asString().size() != 1) continue;
+        // Signed local twist, independent of the other axes and quaternion sign.
+        auto q = m.skin->pose[j];
+        double degrees = std::remainder(360.0 * std::atan2(double(q[int(axis)]), double(q.w)) / 3.141592653589793, 360.0);
+        double t = std::clamp((degrees - start) / (end - start), 0., 1.);
+        float w = float(t * t * (3. - 2. * t));
+        if (!std::isfinite(w) || w == layer.weight) continue;
+        r.skin->driven.emplace_back(i, layer.weight);
+        layer.weight = w;
+    }
+    if (r.skin->driven.empty()) return;
+    m.evaluateAll();
+    m.recomputeAllNormals();
+    bvh.refitAll(m);
+}
+
 bool setSkeletonPose(Document& doc, const std::vector<glm::quat>& pose, const std::string& label, std::string& message) {
     const std::vector<int> parts = skeletonParts(doc);
     if (parts.empty()) {
@@ -540,6 +571,7 @@ bool setSkeletonPose(Document& doc, const std::vector<glm::quat>& pose, const st
         session.apply(m, pose);
         moved += session.movingVertices();
         UndoRecord r = session.finish(m, doc.partBvh(i), label);
+        applyDrivers(doc.projectSettings["poseDrivers"][driverKey(skel, doc.parts[i])], m, doc.partBvh(i), r);
         if (!r.empty()) doc.partUndo(i).push(std::move(r));
     }
     for (const auto& [i, matrix] : placements) doc.setPartTransform(i, matrix, label);
@@ -773,6 +805,130 @@ void registerSkeletonCommands(CommandRegistry& reg) {
                      d.partUndo(i).push(std::move(r));
                  }
                  return {true, "Joints " + std::to_string(s->joints.size())};
+             }});
+    reg.add({"skeleton_driver",
+             "Drive a named sculpt layer by signed local joint twist. Smooth 0 to 1 over start..end degrees. "
+             "Set at bind with the corrective layer weight zero. Applies to pose and clip sampling.",
+             {{"layer", T::String, "Unique sculpt layer name", true},
+              {"joint", T::String, "Joint name", false}, {"axis", T::String, "x, y or z", false},
+              {"start", T::Number, "First angle, default 0", false}, {"end", T::Number, "Full angle", false},
+              {"remove", T::Bool, "Detach this curve", false}},
+             [](Document& d, const Args& a) -> CommandResult {
+                 if (!skinFits(d.mesh) || !d.mesh.skin->atBind()) return {false, "Return to bind first"};
+                 const auto& sk = *d.mesh.skin->skeleton;
+                 auto name = argString(a, "layer"), joint = argString(a, "joint"), axis = argString(a, "axis", "x");
+                 auto key = driverKey(sk, d.activePartInfo());
+                 auto all = d.projectSettings["poseDrivers"];
+                 auto curves = all[key];
+                 Json spec;
+                 if (argBool(a, "remove", false)) {
+                     if (!curves[name].isObject()) return {false, "Unknown driver"};
+                 } else {
+                     if (std::count_if(d.parts.begin(), d.parts.end(), [&](auto& p){ return p.name == d.activePartInfo().name; }) != 1)
+                         return {false, "Use a unique Part name"};
+                     int count = 0;
+                     for (const auto& l : d.mesh.layers)
+                         if (l.name == name) {
+                             if (l.weight != 0) return {false, "Set corrective weight to zero first"};
+                             ++count;
+                         }
+                     const double start = argNumber(a, "start", 0), end = argNumber(a, "end", 0);
+                     if (count != 1 || name.empty() || sk.find(joint) < 0 || axis.size() != 1 ||
+                         std::string("xyz").find(axis) == std::string::npos ||
+                         !(std::abs(start) < std::abs(end) && std::abs(end) < 180 && start * end >= 0))
+                         return {false, "Need unique layer, joint, axis and same-sign angles increasing in magnitude below 180"};
+                     spec.set("joint", joint);
+                     spec.set("axis", axis);
+                     spec.set("start", start);
+                     spec.set("end", end);
+                 }
+                 curves.set(name, spec);
+                 all.set(key, curves);
+                 d.projectSettings.set("poseDrivers", all);
+                 d.modified = true;
+                 return {true, "Updated pose driver " + name};
+             }});
+    reg.add({"skeleton_transfer",
+             "Restore skin weights on a rebuilt mesh from another bind-pose Part of the same rig. "
+             "Only nearby, similarly facing surface points participate. No change outside the requested group.",
+             {{"source_id", T::Number, "Source Part ID", true}, {"distance", T::Number, "Maximum local distance", true},
+              {"group", T::Number, "Optional target face group", false},
+              {"masked_only", T::Bool, "Blend only into masked vertices", false}},
+             [](Document& d, const Args& a) -> CommandResult {
+                 double id = argNumber(a, "source_id", 0), g = argNumber(a, "group", -1);
+                 float limit = float(argNumber(a, "distance", 0));
+                 if (!(id >= 1 && id <= UINT32_MAX && floor(id) == id && limit > 0 && std::isfinite(limit)
+                       && g >= -1 && g <= UINT32_MAX && floor(g) == g)) return {false, "Invalid source, distance or group"};
+                 int idx = d.partIndex(uint32_t(id));
+                 if (idx < 0 || idx == d.activePart || d.parts[idx].moved() || d.activePartInfo().moved())
+                     return {false, "Use distinct Parts with baked placement"};
+                 const Mesh& src = d.partMesh(idx);
+                 auto& dst = d.mesh;
+                 if (!skinFits(src) || !skinFits(dst) || !src.skin->atBind() || !dst.skin->atBind() ||
+                     src.skin->skeleton->figure != dst.skin->skeleton->figure || !src.triangleCount() ||
+                     dst.normals.size() != dst.vertexCount()) return {false, "Bind both Parts to the same figure at rest"};
+                 const auto& joints = src.skin->skeleton->joints;
+                 std::vector<int> remap;
+                 for (const auto& j : joints) {
+                     int at = dst.skin->skeleton->find(j.path);
+                     if (at < 0) return {false, "Incompatible skeleton"};
+                     remap.push_back(at);
+                 }
+                 TriangleBVH tree;
+                 tree.build(src);
+                 std::vector<uint8_t> use(dst.vertexCount(), g == -1);
+                 if (g >= 0)
+                     for (uint32_t t = 0; t < dst.triangleCount(); ++t)
+                         if (dst.facegroupAt(t) == uint32_t(g) && !dst.triangleHidden(t))
+                             for (int k = 0; k < 3; ++k) use[dst.triangles[t][k]] = 1;
+                 auto w = std::make_shared<SkinWeights>(*dst.skin->weights);
+                 const auto& sw = *src.skin->weights;
+                 const bool masked = argBool(a, "masked_only", false);
+                 size_t count = 0;
+                 for (uint32_t v = 0; v < dst.vertexCount(); ++v) {
+                     float f = masked ? dst.maskAt(v) : 1.f;
+                     if (!use[v] || dst.vertexHidden(v) || !(f > 0)) continue;
+                     SurfaceHit hit;
+                     FacingFilter face{dst.normals[v], .35f};
+                     if (!tree.closestPoint(dst.positions[v], limit, hit, &face)) continue;
+                     std::array<std::pair<float, int>,16> items{};
+                     int n = 0;
+                     auto add = [&](int id, float amount) {
+                         if (!(amount > 0)) return;
+                         for (int k = 0; k < n; ++k)
+                             if (items[k].second == id) { items[k].first += amount; return; }
+                         items[n++] = {amount,id};
+                     };
+                     for (int k = 0; k < 4; ++k) add(w->joints[v][k], (1-f)*w->weights[v][k]);
+                     for (int j = 0; j < 3; ++j) {
+                         auto corner = src.triangles[hit.prim][j];
+                         for (int k = 0; k < 4; ++k) {
+                             auto index = sw.joints[corner][k];
+                             if (index < remap.size()) add(remap[index], f*hit.bary[j]*sw.weights[corner][k]);
+                         }
+                     }
+                     std::sort(items.rbegin(), items.rend());
+                     float total = 0;
+                     for (int k = 0; k < 4; ++k) total += items[k].first;
+                     if (!(total > 0)) continue;
+                     for (int k = 0; k < 4; ++k) {
+                         w->joints[v][k] = uint16_t(items[k].second);
+                         w->weights[v][k] = items[k].first / total;
+                     }
+                     ++count;
+                 }
+                 if (!count) return {false, "No matching source surface"};
+                 auto rig = std::make_shared<SkinRig>(*dst.skin);
+                 rig->weights = w;
+                 rig->rest.reset();
+                 rig->posedHash = 0;
+                 UndoRecord r;
+                 r.label = "Transfer skin weights";
+                 r.skin = std::make_unique<SkinUndo>();
+                 r.skin->rig = dst.skin;
+                 d.undo.push(std::move(r));
+                 dst.skin = rig;
+                 return {true, "Transferred weights: " + std::to_string(count)};
              }});
     reg.add({"skeleton_weight",
              "Blend selected joint into masked vertices in bind pose. Mask 1 receives full strength. Hidden vertices "
