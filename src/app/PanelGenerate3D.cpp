@@ -8,11 +8,6 @@
 // Remesh, then Quad Remesh unless turned off) and keeps the generated model as a hidden high-detail Part, the source
 // for Project Detail. The panel itself is App::drawImageTo3D (App.cpp).
 #include "app/App.h"
-#ifdef SF_MINI
-#include "app/MiniJob.h"
-#include "ai/AiPolicy.h"
-#include "core/NetworkPolicy.h"
-#endif
 #include "app/I18n.h"
 #include "app/Ui.h"
 #include "ai/ImageTo3DService.h"
@@ -337,12 +332,6 @@ CommandResult App::startGenerateCommand(const std::string& name, const Args& arg
     if (std::string why; audit::required() && !audit::writable(&why)) return {false, why}; // (as every AI command)
     auto g = std::make_unique<GenerateCommandJob>();
     CommandResult refused;
-#ifdef SF_MINI
-    if(name=="hunyuan_mini") {
-        if(!ai::liveControlAllowed(true))return {false,"Local generation disabled by policy"};
-        mini::prepareJob(args,g->job);
-    } else
-#endif
     if (!ai::prepareGenerateJob(name, args, aiSettings_, g->job, refused)) return refused;
     g->name = name;
     g->args = args;
@@ -361,46 +350,9 @@ CommandResult App::startGenerateCommand(const std::string& name, const Args& arg
     }).detach();
     generateCommand_ = std::move(g);
     commandResult_.reset();
-    if(name=="hunyuan_mini")return {true,"Hunyuan Mini: creating a new Part"};
     const std::string what = name == "text_to_3d" ? "Text to 3D" : "Image to 3D";
     return {true, what + ": generating in the background (the window stays usable; the result replaces the scene when it arrives)"};
 }
-
-#ifdef SF_MINI
-void App::drawMini() {
-    if(!ai::liveControlAllowed(true))return;
-    ImGui::SeparatorText("Hunyuan 3D Mini Turbo");
-    ImGui::TextWrapped("Powered by Tencent Hunyuan. Offline. Excludes EU, UK and South Korea.");
-    static bool detail=false;
-    static std::string state;
-    static Uint64 tick=0;
-    if(SDL_GetTicks()>=tick){
-        state=mini::weights(0);
-        tick=SDL_GetTicks()+350;
-    }
-    if(generateCommand_){
-        ImGui::TextWrapped("%s",generateCommand_->progress->status().c_str());
-        if(ImGui::Button("Cancel##mini",ImVec2(-1,0))) generateCommand_->progress->cancel=true;
-        return;
-    }
-    if(!state.empty())ImGui::TextWrapped("%s",state.c_str());
-    if(state.find('%')!=std::string::npos || state.starts_with("SHA-256") || state.starts_with("Checking")){
-        if(ImGui::Button("Pause download",ImVec2(-1,0)))mini::weights(2);
-        redrawIn(.4);
-        return;
-    }
-    ImGui::BeginDisabled(net::offlineMode());
-    if(ImGui::Button("Check / download 2.76 GB",ImVec2(-1,0))){state=mini::weights(1);redrawIn(.4);}
-    ImGui::EndDisabled();
-    ImGui::TextWrapped("One object, plain background. Takes several minutes. Save your project first.");
-    ImGui::Checkbox("Detail (slower)",&detail);
-    ImGui::BeginDisabled(refImage_.empty()||commandRunning());
-    if(ImGui::Button("Photo to 3D  + Part",ImVec2(-1,0)))
-        runCommand("hunyuan_mini",{{"path",refImagePath_},{"detail",detail}});
-    ImGui::EndDisabled();
-    ImGui::Separator();
-}
-#endif
 
 void App::pollGenerateCommand() {
     if (!generateCommand_) return;

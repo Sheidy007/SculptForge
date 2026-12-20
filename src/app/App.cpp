@@ -12,7 +12,6 @@
 #include "app/FlyNav.h"
 #include "app/App.h"
 #include "app/AndroidOffscreen.h"
-#include "app/MiniModels.h"
 #include "ai/AiPolicy.h"
 #include "app/SoftKeyboard.h"
 #include "ai/Http.h"
@@ -394,12 +393,6 @@ bool App::init(const AppOptions& options) {
         }).detach();
     }
     ai::registerAiCommands(commands_, [this] { return aiSettings_; });
-#ifdef SF_MINI
-    commands_.add({"hunyuan_mini","Powered by Tencent Hunyuan. Local photo to editable Part. Requires downloaded weights. Wait for the pending reply.",
-                   {{"path",ParamSpec::Type::String,"Staged PNG or JPEG",true},
-                    {"detail",ParamSpec::Type::Bool,"Use 80 cells instead of 48",false}},
-                   [](Document&,const Args&)->CommandResult{return {false,"Start from a live session or Generate"};}});
-#endif
     registerPaintUiCommands();
     registerLightingCommands(); // lighting_preset (PanelLighting.cpp)
     registerViewUiCommands(); // light, xray, view_resolution, save_render (PanelView.cpp)
@@ -1493,7 +1486,6 @@ int App::run() {
                         else drainStrokeDabs(kStrokeBudgetSeconds);
                         if (!solverBusy()) {
                             pollAiLink();
-                            if(generateCommand_) pollGenerateCommand();
                             pollSculptingBase();
                             pollAutoUv();
                             pollMakeBoolean();
@@ -4289,7 +4281,7 @@ void App::runCommand(const std::string& name, const Args& args) {
     // Auto UV unwraps on a worker (seconds on big meshes): the frame never waits for it. A running macro keeps the
     // synchronous command, as its next steps read the UVs at once.
     // Image / text to 3D waits on a hosted model (seconds to minutes): the same, the window never freezes.
-    const bool generates = (name == "image_to_3d" || name == "text_to_3d" || name == "hunyuan_mini") && macros_.runDepth == 0 && commands_.find(name);
+    const bool generates = (name == "image_to_3d" || name == "text_to_3d") && macros_.runDepth == 0 && commands_.find(name);
     // Make Boolean Mesh with a blend: a worker with progress and Cancel (PanelParts.cpp); a sharp one stays synchronous.
     const bool makesBlended = name == "make_boolean_mesh" && macros_.runDepth == 0 && booleanMakeBlends();
     // Quad Remesh on a 600k-triangle Part takes minutes: on a worker with progress and Cancel, never a frozen window (12-12:
@@ -4409,11 +4401,7 @@ void App::openPath(const std::string& path) {
     if (Image::isImagePath(path)) {
         if (takeReferenceDrop(path)) return; // View > Reference images showing: it becomes one (ReferenceImages.cpp)
         if (loadReferenceImage(path)) {
-            if (ai::aiEnabled()
-#ifdef SF_MINI
-                && !mini::panelOpen
-#endif
-            ) showImageTo3D_ = true;
+            if (ai::aiEnabled()) showImageTo3D_ = true;
             else status_ = "Image loaded: Relief, Inflate or Stamp it from Mesh > From Image";
         }
     } else if (ext == ".sfbrush") {
@@ -4842,20 +4830,6 @@ void App::drawUi() {
         if (showSilhouette_) drawSilhouette();
         drawBrushGallery();
         if (showImageTo3D_ && ai::aiEnabled()) drawImageTo3D(); // (closed when AI goes off; never drawn while it is)
-#ifdef SF_MINI
-        if(mini::panelOpen) {
-            if(beginPanel("Photo to 3D",&mini::panelOpen,296*uiScale_)){
-                if(!refImage_.empty()){
-                    float w=std::min(ImGui::GetContentRegionAvail().x,140*uiScale_*refImage_.aspect());
-                    ImGui::Image(ImTextureID(uintptr_t(refTexture_)),ImVec2(w,w/refImage_.aspect()));
-                }
-                if(ImGui::Button(refImage_.empty()?"Choose photo...":"Change photo...",ImVec2(-1,0)))
-                    sf::dialogs::openFile(onFileChosen,&dialogRequests_[int(FileAction::OpenImage)],window_,kImageFilters,2,nullptr,false);
-                drawMini();
-            }
-            ImGui::End();
-        }
-#endif
         drawPhoneWindow(); // File > Capture from phone (PanelPhone.cpp)
         drawDeckWindow();  // File > Forge Deck (PanelDeck.cpp)
         drawUvEditor();    // Tool > Texture Image > UV Editor (PanelUvEditor.cpp)
@@ -5925,9 +5899,6 @@ void App::drawImageTo3D() {
     }
     ImGui::Spacing();
 
-#ifdef SF_MINI
-    if (!textMode_ && !mini::panelOpen) drawMini();
-#endif
     // The label column fits this language's longest label ("ID del modelo", "Token de HF"), at most 40% of the panel.
     float labelW = 0;
     for (const char* l : {"Service", "Resolution", "Candidates", "Model", "Model id", "HF token", "API key", "Tier", "Thickness", "Detail"})

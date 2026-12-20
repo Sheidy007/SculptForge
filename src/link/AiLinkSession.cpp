@@ -165,7 +165,7 @@ AiDecision AiLinkPolicy::classify(const Command* cmd, const std::string& name, c
             const bool save = name == "save_project" || name == "export_glb" || name == "export_stl" || name == "export_ply" || name == "save_obj" || name == "export_fbx" || name == "export_usd";
             const bool load = name == "open" || name == "open_project" || name == "open_obj" || name == "part_append";
             const bool reference = name == "reference_add" || name == "reference_pair" || name == "texture_project" ||
-                                   name == "hunyuan_mini" || name == "texture_import" || name == "texture_map_import";
+                                   name == "texture_import" || name == "texture_map_import";
             std::error_code localEc;
             if (inWork && ext == ".sfbrush" &&
                 (name == "brush_load" || (name == "brush_save" && !fs::exists(p, localEc) && !localEc)))
