@@ -1468,6 +1468,12 @@ int App::run() {
         while (SDL_PollEvent(&e)) onEvent(e);
 #ifdef __ANDROID__
         if (ai::localBridgeAvailable()) {
+            // With nonblocking pause SDL may detach EGL without forwarding
+            // DID_ENTER_BACKGROUND. Check after pumping events, before GL work.
+            // The borrowed pbuffer is always unbound before the next pump.
+            inBackground_ = eglGetCurrentContext() == EGL_NO_CONTEXT ||
+                            eglGetCurrentSurface(EGL_DRAW) == EGL_NO_SURFACE ||
+                            (SDL_GetWindowFlags(window_) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED));
             if (!inBackground_) offscreen.remember();
             else {
                 // Keep serving the authorized local session only. No phone input,
