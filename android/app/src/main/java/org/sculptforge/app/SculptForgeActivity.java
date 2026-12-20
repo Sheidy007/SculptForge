@@ -90,16 +90,40 @@ public class SculptForgeActivity extends SDLActivity {
             return initial != null ? initial : super.getNativeSurface();
         }
 
+        // A transient lock-screen layout can create and immediately destroy a
+        // real holder. Do not tear down a valid EGL producer for that layout.
         @Override public void surfaceCreated(SurfaceHolder holder) {
-            if (bootstrap != null) {
-                super.surfaceDestroyed(holder);
-                releaseWindow();
-            }
+            if (bootstrap == null) super.surfaceCreated(holder);
+        }
+
+        @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+            if (bootstrap == null) super.surfaceChanged(holder, format, width, height);
+            else attachVisibleWindow();
+        }
+
+        @Override public void surfaceDestroyed(SurfaceHolder holder) {
+            if (bootstrap == null) super.surfaceDestroyed(holder);
+        }
+
+        void attachVisibleWindow() {
+            SurfaceHolder holder = getHolder();
+            if (bootstrap == null || !hasWindowFocus() || !holder.getSurface().isValid()
+                    || getContext().getSystemService(KeyguardManager.class).isKeyguardLocked()) return;
+            int w = holder.getSurfaceFrame().width(), h = holder.getSurfaceFrame().height();
+            if (w <= 0 || h <= 0) return;
+            super.surfaceDestroyed(holder);
+            releaseWindow();
             super.surfaceCreated(holder);
+            super.surfaceChanged(holder, PixelFormat.RGBA_8888, w, h);
         }
     }
 
     private BridgeSurface privateWindow;
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused && privateWindow != null) privateWindow.attachVisibleWindow();
+    }
 
     @Override protected SDLSurface createSDLSurface(Context context) {
         if (Build.VERSION.SDK_INT >= 34 && getSystemService(KeyguardManager.class).isKeyguardLocked()

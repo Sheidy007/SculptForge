@@ -1512,6 +1512,9 @@ int App::run() {
                 // Keep serving the authorized local session only. No phone input,
                 // ImGui, clipboard, window presentation or external file watchers.
                 draw = false;
+                // A cold locked launch can reach pause before the first foreground
+                // poll. Create the policy-checked listener before waiting for its work.
+                if (!aiLink_ && !storeGateBlocking() && !solverBusy()) syncAiLink();
                 if (aiLink_ && !storeGateBlocking() && (aiLinkHasWork() || asyncStroke_ || commandRunning())) {
                     if (offscreen.enter()) {
                         if (asyncStroke_) pumpStroke();
