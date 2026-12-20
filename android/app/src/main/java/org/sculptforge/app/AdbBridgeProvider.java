@@ -153,7 +153,7 @@ public final class AdbBridgeProvider extends ContentProvider {
         String path = liveEndpoint().getAbsolutePath();
         try {
             if (android.system.OsConstants.S_ISSOCK(android.system.Os.lstat(path).st_mode))
-                android.system.Os.unlink(path);
+                android.system.Os.remove(path);
         } catch (android.system.ErrnoException e) {
             if (e.errno != android.system.OsConstants.ENOENT)
                 android.util.Log.w("SculptForge", "Cannot clear stale AI socket", e);
