@@ -5,7 +5,15 @@ package org.sculptforge.app;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.WindowInsets;
-import android.view.SurfaceView;
+import android.content.Context;
+import android.view.Surface;
+import android.view.SurfaceHolder;
+import android.media.ImageReader;
+import android.media.Image;
+import android.graphics.PixelFormat;
+import android.os.Handler;
+import android.os.HandlerThread;
+import org.libsdl.app.SDLSurface;
 import android.app.KeyguardManager;
 
 import org.libsdl.app.SDLActivity;
@@ -34,30 +42,89 @@ public class SculptForgeActivity extends SDLActivity {
         return keyboardHeight;
     }
 
-    private boolean bootstrapSurface;
+    // A locked device may never attach the activity's SurfaceView. Use a
+    // private producer/consumer for this app's initial EGL window only.
+    // Nothing is read from the Android display. Drop all swap buffers.
+    private static final class BridgeSurface extends SDLSurface {
+        private HandlerThread drain;
+        private ImageReader reader;
+        private volatile Surface bootstrap;
 
-    @Override
-    public void onWindowFocusChanged(boolean focused) {
-        super.onWindowFocusChanged(focused);
-        if (Build.VERSION.SDK_INT >= 34 && focused && bootstrapSurface && mSurface != null
-                && !getSystemService(KeyguardManager.class).isKeyguardLocked()) {
-            mSurface.setSurfaceLifecycle(SurfaceView.SURFACE_LIFECYCLE_DEFAULT);
-            bootstrapSurface = false;
+        BridgeSurface(Context context) { super(context); }
+
+        void startPrivateWindow() {
+            if (mIsSurfaceReady || bootstrap != null || getHolder().getSurface().isValid()) return;
+            try {
+                reader = ImageReader.newInstance(640, 800, PixelFormat.RGBA_8888, 3);
+                drain = new HandlerThread("sf-window-drain");
+                drain.start();
+                reader.setOnImageAvailableListener(source -> {
+                    try (Image ignored = source.acquireLatestImage()) {
+                        // Releasing each buffer prevents the EGL producer from blocking.
+                    } catch (IllegalStateException closed) { /* retiring the window */ }
+                }, new Handler(drain.getLooper()));
+                bootstrap = reader.getSurface();
+            } catch (RuntimeException unavailable) {
+                releaseWindow();
+                return;
+            }
+            super.surfaceCreated(getHolder());
+            super.surfaceChanged(getHolder(), PixelFormat.RGBA_8888, 640, 800);
         }
+
+        void releaseWindow() {
+            bootstrap = null;
+            if (reader != null) {
+                reader.setOnImageAvailableListener(null, null);
+                reader.close();
+                reader = null;
+            }
+            if (drain != null) {
+                drain.quitSafely();
+                drain = null;
+            }
+        }
+
+        @Override protected Surface getNativeSurface() {
+            Surface initial = bootstrap;
+            return initial != null ? initial : super.getNativeSurface();
+        }
+
+        @Override public void surfaceCreated(SurfaceHolder holder) {
+            if (bootstrap != null) {
+                super.surfaceDestroyed(holder);
+                releaseWindow();
+            }
+            super.surfaceCreated(holder);
+        }
+    }
+
+    private BridgeSurface privateWindow;
+
+    @Override protected SDLSurface createSDLSurface(Context context) {
+        if (Build.VERSION.SDK_INT >= 34 && getSystemService(KeyguardManager.class).isKeyguardLocked()
+                && getPackageManager().resolveContentProvider(getPackageName() + ".adbbridge", 0) != null) {
+            privateWindow = new BridgeSurface(context);
+            return privateWindow;
+        }
+        return super.createSDLSurface(context);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (privateWindow != null && mSurface == privateWindow && mSDLThread == null
+                && getSystemService(KeyguardManager.class).isKeyguardLocked())
+            privateWindow.startPrivateWindow();
+    }
+
+    @Override protected void onDestroy() {
+        try { super.onDestroy(); }
+        finally { if (privateWindow != null) privateWindow.releaseWindow(); }
     }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        // Some devices hide a cold-started activity before SDL can create EGL.
-        // Retain only this app's attached SurfaceView for the initial context.
-        // No showWhenLocked, display wake or changes to keyguard state.
-        if (Build.VERSION.SDK_INT >= 34 && mSurface != null
-                && getSystemService(KeyguardManager.class).isKeyguardLocked()
-                && getPackageManager().resolveContentProvider(getPackageName() + ".adbbridge", 0) != null) {
-            mSurface.setSurfaceLifecycle(SurfaceView.SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT);
-            bootstrapSurface = true;
-        }
         keyboardHeight = 0;
         if (Build.VERSION.SDK_INT < 30) return; // (older: only Android's own panning keeps the field in view)
         // On the window's root view: SDL takes its surface's insets listener back at every resume.
