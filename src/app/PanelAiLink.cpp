@@ -32,10 +32,11 @@
 #include "cli/McpTools.h"
 #include "core/AuditLog.h"
 #include "core/DetailPass.h"
+#include "core/ManagedPolicy.h"
+#include "core/MeshCheck.h"
 #include "core/PathStroke.h"
 #include "core/Project.h"
 #include "core/TextureProjection.h"
-#include "core/ManagedPolicy.h"
 #include "link/AiLink.h"
 #include "link/AiLinkSession.h"
 
@@ -160,6 +161,18 @@ struct App::AiLinkState {
     std::optional<Camera> reviewCamera;
     std::string reviewedScene;
     review::State review;
+    std::map<uint32_t, std::string> lastReviewedParts;
+    std::map<uint32_t, std::string> partStamps(const Document& d) {
+        std::map<uint32_t, std::string> result;
+        for (int i = 0; i < d.partCount(); i++) {
+            auto& p = d.parts[i];
+            std::ostringstream stamp;
+            stamp << d.partUndo(i).revision() << "/" << p.visible << "/" << d.partMesh(i).triangleCount();
+            stamp.write(reinterpret_cast<const char*>(&p.transform), sizeof(p.transform));
+            result.emplace(p.id, stamp.str());
+        }
+        return result;
+    }
     struct Frame {
         Camera cam;
         int size;
@@ -210,6 +223,7 @@ struct App::AiLinkState {
             if (epoch != review.epoch) {
                 reviewCamera.reset();
                 oldFrame = -1;
+                lastReviewedParts.clear();
                 priorImage = {};
                 priorId.clear();
             }
@@ -823,11 +837,11 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
         deny("stale_version: refresh sculpt_status and review before editing");
         return;
     }
-    if ((call.name == "sculpt_handles" || call.name == "sculpt_pin" || call.name == "surface_pattern" ||
-         call.name == "surface_fit" || call.name == "texture_views" || call.name == "part_detach" ||
-         call.name == "part_bisect" || call.name == "part_join_copy" || call.name == "mane_guide" ||
-         call.name == "sculpt_landmark" || call.name == "sculpt_merge_copy" || call.name == "sculpt_move" ||
-         call.name == "sculpt_lid") &&
+    if ((call.name == "sculpt_branch" || call.name == "sculpt_handles" || call.name == "sculpt_pin" ||
+         call.name == "surface_pattern" || call.name == "surface_fit" || call.name == "texture_views" ||
+         call.name == "part_detach" || call.name == "part_bisect" || call.name == "part_join_copy" ||
+         call.name == "mane_guide" || call.name == "sculpt_landmark" || call.name == "sculpt_merge_copy" ||
+         call.name == "sculpt_move" || call.name == "sculpt_lid") &&
         (call.expectedVersion.empty() || !call.expectedPartId)) {
         deny("Supply expected_version and expected_part_id from sculpt_status");
         return;
@@ -1032,6 +1046,15 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
             if (recoveryHeld_ || recoveryOpenRequested_ || offerRestore_ || recoveryCardUp_)
                 context.set("recovery_deferred", true);
             context.set("review", s.snapshot(doc_));
+            if (!s.lastReviewedParts.empty()) {
+                auto current = s.partStamps(doc_);
+                Json changed = Json::array();
+                for (auto& [id, stamp] : current)
+                    if (!s.lastReviewedParts.count(id) || s.lastReviewedParts.at(id) != stamp) changed.push(double(id));
+                for (auto& [id, stamp] : s.lastReviewedParts)
+                    if (!current.count(id)) changed.push(double(id));
+                context.set("changed_since_review", changed);
+            }
             auto card = doc_.projectSettings["sculptCards"][std::to_string(activePartInfoId())];
             if (card.isObject() && card["name"].asString() == doc_.activePartInfo().name) {
                 if (card.has("landmarks"))
@@ -1208,7 +1231,7 @@ bool App::aiRenderView(const Camera& cam, int width, int height, Image& img, std
     return ok;
 }
 
-Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
+Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok, Image* capture) {
     Json content = Json::array();
     auto text = [&](const std::string& t) {
         Json j = Json::object();
@@ -1257,6 +1280,64 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
         return content;
     }
 
+    if (name == "reference_compare" && args.contains("indices") && !capture) {
+        std::istringstream input(argString(args, "indices"));
+        std::vector<int> indices;
+        int index;
+        while (input >> std::ws && !input.eof()) {
+            if (!(input >> index) || index < 0 || size_t(index) >= doc_.references.size() || indices.size() >= 3)
+                return fail("Choose 1..3 references");
+            indices.push_back(index);
+        }
+        double size = argNumber(args, "size", 256), focus = argNumber(args, "focus", -1);
+        if (indices.empty() || !(size >= 128 && size <= 384 && size == std::floor(size)) ||
+            !(focus == -1 || (focus >= 0 && focus < indices.size() && focus == std::floor(focus))))
+            return fail("Use size 128..384 and optional zero-based focus row");
+        if (focus >= 0) indices.push_back(indices[int(focus)]);
+        std::vector<Image> rows;
+        Json meta = Json::array();
+        int width = 0, height = 0;
+        for (size_t k = 0; k < indices.size(); k++) {
+            Args row = args;
+            row.erase("indices");
+            row.erase("focus");
+            row["visual"] = true;
+            row["index"] = double(indices[k]);
+            row["size"] = size;
+            if (focus >= 0 && k + 1 < indices.size()) row["zoom"] = 1.;
+            Image tile;
+            bool valid = false;
+            auto result = aiLiveTool(name, row, valid, &tile);
+            if (!valid || tile.empty()) {
+                ok = false;
+                return result;
+            }
+            Json item;
+            std::string error;
+            if (!Json::parseStrict(result[0]["text"].asString(), item, error)) return fail("Invalid comparison row");
+            item.set("y", height);
+            item.set("width", tile.width);
+            item.set("height", tile.height);
+            meta.push(item);
+            width = std::max(width, tile.width);
+            height += tile.height;
+            rows.push_back(std::move(tile));
+        }
+        Image board;
+        board.width = width;
+        board.height = height;
+        board.rgba.assign(4 * width * height, 235);
+        int y = 0;
+        for (const auto& tile : rows)
+            for (int j = 0; j < tile.height; j++, y++)
+                std::copy_n(tile.rgba.data() + 4 * j * tile.width, 4 * tile.width, board.rgba.data() + 4 * y * width);
+        if (!image(board)) return fail("Cannot encode workspace");
+        Json result = Json::object();
+        result.set("rows", meta);
+        result.set("version", aiLink_->review.token());
+        text(result.dump());
+        return content;
+    }
     if (name == "surface_pick" || name == "reference_compare" || name == "stroke_reference") {
         const double index = argNumber(args, "index", 0);
         if (!std::isfinite(index) || index < 0 || index >= double(doc_.references.size()) || std::floor(index) != index)
@@ -1274,6 +1355,7 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
         if (!std::isfinite(diagonal) || diagonal <= 0.0f) return fail("Degenerate active Part");
         glm::vec3 uAxis, vAxis, normal;
         ref.axes(uAxis, vAxis, normal);
+        const glm::vec3 lens = ref.origin + normal * ref.cameraDistance;
         const glm::mat4 transform = doc_.activePartInfo().transform;
         const glm::mat4 inverse = glm::inverse(transform);
         glm::vec3 direction = glm::mat3(inverse) * -normal;
@@ -1289,6 +1371,10 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
         auto rayAt = [&](float u, float v, RayHit& hit) {
             const glm::vec3 p = glm::vec3(inverse * glm::vec4(worldAt(u, v), 1));
             const glm::vec3 origin = p - direction * (glm::dot(p - bounds.center(), direction) + 2 * diagonal);
+            if (ref.cameraDistance > 0) {
+                glm::vec3 start(inverse * glm::vec4(lens, 1));
+                return doc_.bvh.raycast(mesh, start, glm::normalize(p - start), hit);
+            }
             return doc_.bvh.raycast(mesh, origin, direction, hit);
         };
         if (name == "surface_pick") {
@@ -1348,13 +1434,19 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
             auto compareRay = [&](float u, float v, RayHit& hit) {
                 if (!all) return rayAt(u, v, hit);
                 const glm::vec3 p = worldAt(u, v);
-                const glm::vec3 dir = -normal;
-                const glm::vec3 origin = p - dir * (glm::dot(p - scene.center(), dir) + 2 * glm::length(scene.extent()));
+                const glm::vec3 dir = ref.cameraDistance > 0 ? glm::normalize(p - lens) : -normal;
+                const glm::vec3 origin =
+                    ref.cameraDistance > 0
+                        ? lens
+                        : p - dir * (glm::dot(p - scene.center(), dir) + 2 * glm::length(scene.extent()));
                 float nearest = std::numeric_limits<float>::infinity();
                 for (const auto& part : parts) {
                     RayHit h;
                     const glm::vec3 local = glm::vec3(part.inverse * glm::vec4(origin, 1));
-                    if (!part.bvh->raycast(*part.mesh, local, part.dir, h)) continue;
+                    if (!part.bvh->raycast(
+                            *part.mesh, local,
+                            ref.cameraDistance > 0 ? glm::normalize(glm::mat3(part.inverse) * dir) : part.dir, h))
+                        continue;
                     const glm::vec3 world = glm::vec3(part.world * glm::vec4(h.position, 1));
                     const float distance = glm::dot(world - origin, dir);
                     if (distance < 0 || distance >= nearest) continue;
@@ -1365,6 +1457,7 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
                 return std::isfinite(nearest);
             };
             const Image& target = *ref.image;
+            const bool silhouette = argBool(args, "silhouette", false);
             const bool visual = doc_.projectSettings["sculptPlan"]["strict"].asBool() || argBool(args, "visual", true);
             if (!visual && !target.hasTransparency()) return fail("Use visual=true with opaque images");
             const double zoom = argNumber(args, "zoom", 1), cx = argNumber(args, "u", .5),
@@ -1406,7 +1499,12 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
                 for (int c = 0; c < 3; ++c) left[c] = uint8_t((unsigned(src[c]) * src[3] + 235u * (255u-src[3])) / 255u);
                 const uint8_t gray = actual ? uint8_t(70 + 150 * std::clamp(glm::dot(hit.normal, light), 0.0f, 1.0f)) : 235;
                 middle[0] = middle[1] = middle[2] = gray;
-                if (visual) {
+                if (visual && silhouette) {
+                    for (int c = 0; c < 3; c++) {
+                        middle[c] = actual ? 42 : 235;
+                        right[c] = actual ? uint8_t(left[c] * (1 - mix) + 42 * mix) : left[c];
+                    }
+                } else if (visual) {
                     for (int c = 0; c < 3; c++)
                         right[c] = actual ? uint8_t(left[c] * (1 - mix) + gray * mix) : left[c];
                 } else if (expected && actual) {
@@ -1454,7 +1552,10 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
                             }
                     }
                 }
-                if (!image(out)) return fail("Cannot encode comparison");
+                if (capture)
+                    *capture = std::move(out);
+                else if (!image(out))
+                    return fail("Cannot encode comparison");
                 Json report = Json::object();
                 if (markers.size()) report.set("markers", markers);
                 report.set("columns", "reference | clay | overlay");
@@ -1912,6 +2013,30 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
             (!state.complete() || state.ticket.empty() || state.ticket != argString(args, "receipt") ||
              !state.checked.count(worst) || argString(args, "next_edit").empty()))
             return fail("Need seven neutral full views, receipt, worst reviewed direction and next_edit");
+        if (profile == "photo" && stage > current && (current == 6 || current == 9)) {
+            for (int i = 0; i < doc_.partCount(); ++i) {
+                if (!doc_.parts[i].visible || !doc_.partMesh(i).triangleCount()) continue;
+                const auto& mesh = doc_.partMesh(i);
+                if (!checkMemory(mesh.memoryBytes()).enough) return fail("Insufficient memory for technical check");
+                auto report = checkMesh(mesh);
+                if (report.count[int(MeshIssue::Degenerate)] || report.count[int(MeshIssue::ZeroArea)] ||
+                    report.count[int(MeshIssue::Duplicate)])
+                    return fail("Inspect Part " + std::to_string(doc_.parts[i].id) +
+                                " before advancing: " + report.summary());
+            }
+        }
+        if (stage > current) {
+            Json last = Json::object(), dirs = Json::array();
+            for (auto& view : state.checked)
+                dirs.push(view);
+            last.set("views", dirs);
+            last.set("version", state.token());
+            last.set("stage", current);
+            last.set("assessment", note);
+            last.set("worst", worst);
+            last.set("next_edit", argString(args, "next_edit"));
+            doc_.projectSettings.set("lastVisualReview", last);
+        }
         Json plan=Json::object();
         plan.set("profile", profile);
         plan.set("stages", stages);
@@ -2057,7 +2182,7 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
         }
         RenderSettings clay;
         clay.showMask = clay.showTexture = clay.showVertexPaint = clay.showSplats = clay.dimInactive = false;
-        clay.fullDetail = true;
+        clay.fullDetail = !delta || size > 384;
         clay.litsphere = -1;
         for (size_t i = 0; i < views.size(); ++i) {
             Image img;
@@ -2121,7 +2246,12 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
             manifest.push(entry);
         }
         if (sheet && !image(grid)) return fail("Cannot encode sheet");
-        if (full) aiLink_->review.record(directions);
+        if (full) {
+            aiLink_->review.record(directions);
+            if (aiLink_->review.complete()) {
+                aiLink_->lastReviewedParts = aiLink_->partStamps(doc_);
+            }
+        }
         Json reply = aiLink_->review.status();
         if (size != requestedSize) reply.set("requested_size", requestedSize);
         if (delta) reply.set("preview_only", true);

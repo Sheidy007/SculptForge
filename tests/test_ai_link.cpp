@@ -1175,3 +1175,32 @@ TEST(sculpt_review_forms_patch_contact) {
     CHECK(d.mesh.positions[0] == fixed && glm::length(d.mesh.positions[1]) > 1.1f);
     CHECK(reg.execute(d, "surface_contact", contact).message.find("inside_world") == std::string::npos);
 }
+
+TEST(sculpt_review_forms_camera_branch) {
+    CommandRegistry reg;
+    Document d;
+    CHECK(reg.execute(d, "new_sphere", {{"subdivisions", 2.}}).ok);
+    auto original = d.activePartInfo().id;
+    auto img = std::make_shared<Image>();
+    img->width = img->height = 4;
+    img->rgba.assign(64, 255);
+    ReferenceImage r;
+    r.image = img;
+    r.mode = ReferenceMode::Scene;
+    r.sceneHeight = 2;
+    d.references.push_back(r);
+    auto old = review::calibration(d);
+    CHECK(reg.execute(d, "reference_set", {{"index", 0.}, {"yaw", 45.}, {"pitch", 15.}, {"camera_distance", 4.}}).ok);
+    CHECK(old != review::calibration(d));
+    workspace::Plane p(d.references[0]);
+    CHECK(std::abs(glm::dot(p.u, p.n)) < .0001f);
+    CHECK(std::abs(glm::dot(p.v, p.n)) < .0001f);
+    CHECK(glm::length(p.uv(p.u * .25f + p.n * 2.f) - glm::vec2(.75f, .5f)) < .0001f);
+    CHECK(p.uv(p.n * 5.f).x < 0);
+    CHECK(reg.execute(d, "sculpt_branch", {}).ok);
+    CHECK(!d.parts[0].visible && d.activePartInfo().id != original);
+    d.partBvh(0);
+    CHECK(reg.execute(d, "workspace_trim", {}).ok);
+    CHECK(d.parts[0].data->bvhDirty);
+    CHECK(d.partBvh(0).nodeCount() > 0);
+}

@@ -17,6 +17,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <stdexcept>
 
 namespace sf {
 
@@ -95,6 +96,75 @@ glm::vec4 projectionSample(const Image& image, float u, float v) {
     return c;
 }
 
+// Propagate each UV island's boundary into empty texels, including unpainted borders.
+// Never change covered texels. The larger guard band prevents white mip levels on 4K maps.
+void extendProjection(const PaintTexture& map, std::vector<uint8_t>& pixels) {
+    const int w = map.width, h = map.height;
+    if (map.coverage.size() < (size_t(w) * h + 7) / 8) return;
+    auto seen = map.coverage;
+    std::vector<uint32_t> edge, next;
+    auto spread = [&](uint32_t from, uint32_t to) {
+        uint8_t bit = 1u << (to & 7);
+        if (seen[to >> 3] & bit) return;
+        seen[to >> 3] |= bit;
+        std::copy_n(pixels.data() + 4 * from, 4, pixels.data() + 4 * to);
+        next.push_back(to);
+    };
+    auto expand = [&](uint32_t pos) {
+        int x = pos % w;
+        if (x) spread(pos, pos - 1);
+        if (x + 1 < w) spread(pos, pos + 1);
+        if (pos >= uint32_t(w)) spread(pos, pos - w);
+        if (pos + uint32_t(w) < uint32_t(w * h)) spread(pos, pos + w);
+    };
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+            if (map.covered(x, y)) expand(y * w + x);
+    for (int r = 1; r < std::clamp(std::max(w, h) / 64, 8, 64) && !next.empty(); r++) {
+        edge.swap(next);
+        next.clear();
+        for (auto pos : edge)
+            expand(pos);
+    }
+}
+
+void projectionTiles(const Mesh& mesh, PaintTexture& map, const BakeFn& visit) {
+    if (std::max(map.width, map.height) < 2048) {
+        bakeTexels(mesh, map, visit);
+        return;
+    }
+    ensureCoverage(mesh, map);
+    const int columns = (map.width + kTextureTile - 1) / kTextureTile;
+    TexelTile tile;
+    for (int y = 0; y < map.height; y += kTextureTile)
+        for (int x = 0; x < map.width; x += kTextureTile) {
+            if (!texelTile(mesh, map.width, map.height, (y / kTextureTile) * columns + x / kTextureTile, tile))
+                throw std::runtime_error("Cannot map projection tile");
+            for (int j = 0; j < kTextureTile && y + j < map.height; ++j)
+                for (int i = 0; i < kTextureTile && x + i < map.width; ++i) {
+                    auto k = j * kTextureTile + i;
+                    auto tri = tile.tri[k];
+                    if (tri == kNoTexelTriangle || mesh.triangleHidden(tri) || !map.covered(x + i, y + j)) continue;
+                    auto b = tile.bary[k];
+                    float inv = 1 / std::max(1.f, b.x + b.y);
+                    visit(tri, std::max(0.f, 1.f - b.x - b.y), b.x * inv, b.y * inv, x + i, y + j);
+                }
+        }
+}
+
+float exposure(const Image& image) {
+    double sum = 0, weight = 0;
+    for (int y = 0; y < image.height; y += std::max(1, image.height / 96))
+        for (int x = 0; x < image.width; x += std::max(1, image.width / 96)) {
+            auto p = image.rgba.data() + 4 * (y * image.width + x);
+            float luma = .2126f * p[0] + .7152f * p[1] + .0722f * p[2];
+            if (luma < 8 || luma > 246) continue;
+            sum += p[3] * std::log(luma);
+            weight += p[3];
+        }
+    return weight ? float(std::exp(sum / weight)) : 0;
+}
+
 CommandResult projectTexture(Document& doc, const Args& a) {
     Mesh& m = doc.mesh;
     if (!m.hasUvs() || !m.triangleCount()) return {false, kNoUvs};
@@ -159,6 +229,14 @@ CommandResult projectTexture(Document& doc, const Args& a) {
         const float distance = 2 * glm::length(m.bounds().extent());
         if (!(distance > 0 && std::isfinite(distance) && std::isfinite(glm::determinant(inv))))
             return {false, "Invalid Part transform or extent"};
+        std::vector<float> gain(refs.size(), 1);
+        if (argBool(a, "balance", false)) {
+            float target = exposure(*refs.front().r->image);
+            for (size_t i = 1; i < refs.size(); i++) {
+                float l = exposure(*refs[i].r->image);
+                if (target > 0 && l > 0) gain[i] = std::clamp(target / l, .6f, 1.65f);
+            }
+        }
         std::vector<glm::vec3> eyes;
         for (auto& ref : refs)
             eyes.push_back(glm::normalize(inv * ref.n));
@@ -168,7 +246,7 @@ CommandResult projectTexture(Document& doc, const Args& a) {
         coverage.height = h;
         std::vector<uint8_t> pixels(size_t(w) * h * 4);
         size_t painted = 0;
-        bakeTexels(m, coverage, [&](uint32_t tri, float a0, float a1, float a2, int x, int y) {
+        projectionTiles(m, coverage, [&](uint32_t tri, float a0, float a1, float a2, int x, int y) {
             if (m.triangleHidden(tri)) return;
             auto t = m.triangles[tri];
             float strength =
@@ -182,18 +260,29 @@ CommandResult projectTexture(Document& doc, const Args& a) {
             float total = 0, alpha = 0;
             for (size_t i = 0; i < refs.size(); ++i) {
                 auto& ref = refs[i];
-                float facing = glm::dot(normal, ref.n);
+                auto toward = ref.n;
+                float ray = distance;
+                auto eye = eyes[i];
+                if (ref.r->cameraDistance > 0) {
+                    toward = ref.r->origin + ref.n * ref.r->cameraDistance - p;
+                    eye = inv * toward;
+                    ray = glm::length(eye);
+                    if (!(ray > 1e-6f)) continue;
+                    eye /= ray;
+                    toward = glm::normalize(toward);
+                }
+                float facing = glm::dot(normal, toward);
                 if (!(facing > .001f)) continue;
                 auto uv = ref.uv(p);
                 if (!(uv.x >= 0 && uv.x <= 1 && uv.y >= 0 && uv.y <= 1)) continue;
                 auto color = projectionSample(*ref.r->image, uv.x, uv.y);
                 if (!color.w) continue;
                 RayHit hit;
-                if (!doc.bvh.raycast(m, local + eyes[i] * distance, -eyes[i], hit) ||
-                    std::abs(hit.t - distance) > distance * 1e-5f)
+                if (!doc.bvh.raycast(m, local + eye * ray, -eye, hit) ||
+                    std::abs(hit.t - ray) > std::max(ray, distance) * 1e-5f)
                     continue;
                 float weight = facing * facing * color.w;
-                rgb += weight * glm::vec3(color);
+                rgb += gain[i] * weight * glm::vec3(color);
                 total += weight;
                 alpha = std::max(alpha, color.w * std::min(1.f, facing * 5));
             }
@@ -204,6 +293,7 @@ CommandResult projectTexture(Document& doc, const Args& a) {
             dst[3] = uint8_t(std::lround(alpha * strength));
             ++painted;
         });
+        if (painted) extendProjection(coverage, pixels);
         return commit(std::move(pixels), painted, "Scene views");
     }
     // Bound both the compressed input and the decoded pixels before allocating.
@@ -238,11 +328,13 @@ CommandResult projectTexture(Document& doc, const Args& a) {
     uint32_t previous = UINT32_MAX;
     glm::vec3 p0(0), p1(0), p2(0), masks(0);
     float faceWeight = 0.0f;
-    bakeTexels(m, coverage, [&](uint32_t tri, float b0, float b1, float b2, int x, int y) {
+    projectionTiles(m, coverage, [&](uint32_t tri, float b0, float b1, float b2, int x, int y) {
         if (previous != tri) {
             previous = tri;
             const glm::uvec3& t = m.triangles[tri];
-            p0 = m.positions[t.x]; p1 = m.positions[t.y]; p2 = m.positions[t.z];
+            p0 = m.positions[t.x];
+            p1 = m.positions[t.y];
+            p2 = m.positions[t.z];
             masks = glm::vec3(m.maskAt(t.x), m.maskAt(t.y), m.maskAt(t.z));
             const glm::vec3 n = glm::cross(p1 - p0, p2 - p0);
             const float length = glm::length(n);
@@ -264,12 +356,15 @@ CommandResult projectTexture(Document& doc, const Args& a) {
         // the first orthographic BVH hit to the texel's actual surface point.
         RayHit hit;
         if (!doc.bvh.raycast(m, p + frame.eye * frame.rayDistance, -frame.eye, hit) ||
-            std::abs(hit.t - frame.rayDistance) > frame.epsilon) return;
+            std::abs(hit.t - frame.rayDistance) > frame.epsilon)
+            return;
         uint8_t* dst = &pixels[(size_t(y) * size_t(w) + size_t(x)) * 4];
-        for (int ch = 0; ch < 3; ++ch) dst[ch] = uint8_t(std::lround(std::clamp(c[ch], 0.0f, 255.0f)));
+        for (int ch = 0; ch < 3; ++ch)
+            dst[ch] = uint8_t(std::lround(std::clamp(c[ch], 0.0f, 255.0f)));
         dst[3] = uint8_t(alpha);
         ++painted;
     });
+    if (painted) extendProjection(coverage, pixels);
     return commit(std::move(pixels), painted, view);
 }
 
@@ -555,6 +650,7 @@ void registerTextureCommands(CommandRegistry& reg) {
     reg.add({"texture_views",
              "Bake calibrated scene images to a new UV layer with masks, self-occlusion and view-angle blending.",
              {{"indices", T::String, "Space-separated reference indices (1..3)", true},
+              {"balance", T::Bool, "Match exposure to the first image using bounded luminance gains.", false},
               {"size", T::String, "1024, 2048 or 4096 with available memory", false},
               {"layer", T::String, "Layer name", false},
               {"opacity", T::Number, "Opacity >0..1", false}},

@@ -5,6 +5,10 @@
 #include "core/SculptForms.h"
 #include "core/Voxel.h"
 #include <sstream>
+#ifdef __linux__
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 namespace sf::workspace {
 using T = ParamSpec::Type;
@@ -173,6 +177,11 @@ struct Plane {
     explicit Plane(const ReferenceImage& ref) : r(&ref) { ref.axes(u, v, n); }
     glm::vec2 uv(glm::vec3 world) const {
         auto q = world - r->origin;
+        if (r->cameraDistance > 0) {
+            float depth = r->cameraDistance - glm::dot(n, q);
+            if (!(depth > 1e-7f)) return {-1, -1};
+            q *= r->cameraDistance / depth;
+        }
         return {.5f + glm::dot(u, q) * (r->flipX ? -1.f : 1.f) / (r->sceneHeight * r->aspect() * r->stretch),
                 .5f + glm::dot(v, q) * (r->flipY ? -1.f : 1.f) / r->sceneHeight};
     }
@@ -187,6 +196,7 @@ inline bool planes(const Document& d, const Args& a, std::vector<Plane>& out, bo
         if (r.mode != ReferenceMode::Scene || !r.image || r.image->empty() || !(r.sceneHeight > 0 && r.stretch > 0) ||
             !std::isfinite(r.sceneHeight * r.stretch + glm::length(r.origin)) || (alpha && !r.image->hasTransparency()))
             return false;
+        if (alpha && (r.yaw || r.pitch || r.cameraDistance)) return false;
         out.emplace_back(r);
     }
     return !out.empty();
@@ -411,7 +421,74 @@ inline CommandResult contact(Document& d, const Args& a) {
     }
     return {true, j.dump()};
 }
+// Keep authoring data and undo intact. Hidden meshes can discard acceleration trees.
+// Linux page-out requests touch only whole interior pages of their owning buffers.
+inline CommandResult trimInactive(Document& d, const Args&) {
+    size_t trees = 0, requested = 0;
+    std::set<const PartData*> used;
+    for (int i = 0; i < d.partCount(); i++)
+        if (d.checkedOut(i) || d.parts[i].visible) used.insert(d.parts[i].data.get());
+    for (auto& part : d.parts) {
+        auto& data = *part.data;
+        if (!used.insert(&data).second) continue;
+        trees += data.bvh.memoryBytes();
+        data.bvh = BVH{};
+        data.bvhDirty = true;
+#if defined(__linux__) && defined(MADV_PAGEOUT)
+        const long page = sysconf(_SC_PAGESIZE);
+        if (page <= 0) continue;
+        auto cool = [&](auto& v) {
+            uintptr_t start = reinterpret_cast<uintptr_t>(v.data());
+            uintptr_t end = start + v.size() * sizeof(v[0]);
+            start = (start + page - 1) / page * page;
+            end = end / page * page;
+            if (end > start && end - start >= 65536 &&
+                madvise(reinterpret_cast<void*>(start), end - start, MADV_PAGEOUT) == 0)
+                requested += end - start;
+        };
+        auto& m = data.mesh;
+        cool(m.positions);
+        cool(m.triangles);
+        cool(m.uvs);
+        cool(m.normals);
+        cool(m.mask);
+        cool(m.colors);
+        for (auto& l : m.layers)
+            cool(l.delta);
+#endif
+    }
+    Json j = Json::object();
+    j.set("bvh_bytes_released", double(trees));
+    j.set("pageout_bytes_requested", double(requested));
+    return {true, j.dump()};
+}
+inline CommandResult branchPart(Document& d, const Args& a) {
+    if (!d.activePartInfo().visible || !checkMemory(d.mesh.memoryBytes() * 2).enough)
+        return {false, "Select a visible source with room for a copy"};
+    uint32_t source = d.activePartInfo().id;
+    auto transform = d.activePartInfo().transform;
+    std::string name = argString(a, "name", d.activePartInfo().name + " work");
+    auto c = d.projectSettings["sculptCards"][key(d)];
+    auto result = forms::add(d, d.mesh, name, {source});
+    if (result.ok) {
+        d.activePartInfo().transform = transform;
+        if (!c.isObject()) c = Json::object();
+        c.set("source_id", double(source));
+        c.set("protect", false);
+        forms::card(d, c);
+    }
+    return result;
+}
 inline void install(CommandRegistry& reg) {
+    reg.add({"workspace_trim",
+             "Drop hidden inactive BVHs and request page-out for large inactive mesh buffers. Does not drop authoring "
+             "data.",
+             {},
+             trimInactive});
+    reg.add({"sculpt_branch",
+             "Copy a visible active mesh for topology edits. Preserve transform, hide original and record its ID.",
+             {{"name", T::String, "Working copy name", false}},
+             branchPart});
     reg.add({"surface_contact",
              "Sample active unmasked vertices against a convex target. Radial distances, not a collision proof. "
              "Inspect reported locations.",

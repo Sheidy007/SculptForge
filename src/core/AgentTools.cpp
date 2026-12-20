@@ -249,6 +249,7 @@ void registerAgentTools(CommandRegistry& reg) {
                  result.set("dirty", doc.dirty());
                  result.set("plan",doc.projectSettings["sculptPlan"]);
                  result.set("brief", doc.projectSettings["sculptBrief"]);
+                 result.set("last_review", doc.projectSettings["lastVisualReview"]);
                  result.set("pins", workspace::pins(doc));
                  result.set("active_bytes", double(doc.mesh.memoryBytes()));
                  result.set("available_mb", double(availableMemoryBytesCached() >> 20));
@@ -282,6 +283,12 @@ void registerAgentTools(CommandRegistry& reg) {
                      if (risks.size()) item.set("topology_risks", risks);
                      auto c = doc.projectSettings["sculptCards"][std::to_string(p.id)];
                      if (c["name"].asString() == p.name) {
+                         if (c.has("source_id")) {
+                             auto id = c["source_id"].asNumber();
+                             item.set("source_id", id);
+                             item.set("source_present", std::any_of(doc.parts.begin(), doc.parts.end(),
+                                                                    [&](auto& part) { return part.id == id; }));
+                         }
                          item.set("role", c["role"]);
                          if (c["protect"].asBool()) item.set("protected", true);
                          item.set("parent_id", c["parent_id"]);
@@ -300,6 +307,11 @@ void registerAgentTools(CommandRegistry& reg) {
                      if (r.mode == ReferenceMode::Scene) {
                          ref.set("plane", r.plane == ReferencePlane::Front ? "front" : r.plane == ReferencePlane::Side ? "side" : "top");
                          ref.set("height", double(r.sceneHeight));
+                         if (r.yaw || r.pitch || r.cameraDistance) {
+                             ref.set("yaw", r.yaw);
+                             ref.set("pitch", r.pitch);
+                             ref.set("camera_distance", r.cameraDistance);
+                         }
                          ref.set("origin", vecText(r.origin));
                      }
                      refs.push(std::move(ref));

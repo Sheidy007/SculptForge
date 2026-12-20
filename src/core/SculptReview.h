@@ -14,7 +14,7 @@ inline std::string calibration(const Document& d) {
     for (auto& r : d.references)
         s << r.name.size() << ':' << r.name << ':' << int(r.mode) << ':' << int(r.plane) << ':' << r.flipX << r.flipY
           << ':' << r.sceneHeight << ':' << r.stretch << ':' << r.origin.x << ':' << r.origin.y << ':' << r.origin.z
-          << ':' << r.aspect() << ':' << r.visible << ';';
+          << ':' << r.yaw << ':' << r.pitch << ':' << r.cameraDistance << ':' << r.aspect() << ':' << r.visible << ';';
     return s.str();
 }
 // Lossless transport optimization only. Nothing here scores the model or a reference.

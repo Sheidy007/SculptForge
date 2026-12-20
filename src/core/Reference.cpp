@@ -80,6 +80,14 @@ void ReferenceImage::axes(glm::vec3& u, glm::vec3& v, glm::vec3& n) const {
     case ReferencePlane::Top: u = {1, 0, 0}; v = {0, 0, 1}; n = {0, 1, 0}; break;
     default: u = {1, 0, 0}; v = {0, -1, 0}; n = {0, 0, 1}; break;
     }
+    if (yaw != 0 || pitch != 0) {
+        float a = glm::radians(yaw), b = glm::radians(pitch);
+        auto right = u * std::cos(a) - n * std::sin(a);
+        auto forward = n * std::cos(a) + u * std::sin(a);
+        n = forward * std::cos(b) - v * std::sin(b);
+        v = v * std::cos(b) + forward * std::sin(b);
+        u = right;
+    }
 }
 
 std::array<glm::vec3, 4> ReferenceImage::corners(float canvasAspect) const {
@@ -119,6 +127,7 @@ void ReferenceImage::placeInScene(const AABB& sceneBounds) {
 }
 
 void ReferenceImage::resetPlacement(const AABB& bounds) {
+    yaw = pitch = cameraDistance = 0;
     stretch = 1.0f;
     if (mode == ReferenceMode::Behind) {
         center = {0.5f, 0.5f};
@@ -253,6 +262,9 @@ Json referenceToJson(const ReferenceImage& r) {
     j.set("origin", std::move(o));
     j.set("height", double(r.height));
     j.set("scene_height", double(r.sceneHeight));
+    j.set("yaw", r.yaw);
+    j.set("pitch", r.pitch);
+    j.set("camera_distance", r.cameraDistance);
     j.set("stretch", double(r.stretch));
     j.set("opacity", double(r.opacity));
     j.set("flip_x", r.flipX);
@@ -281,6 +293,9 @@ bool referenceFromJson(const Json& j, const std::vector<uint8_t>* embedded, Refe
         for (int k = 0; k < 3; ++k) r.origin[k] = num(j["origin"][size_t(k)], 0.0f, -1e6f, 1e6f);
     r.height = num(j["height"], r.height, 0.01f, 20.0f);
     r.sceneHeight = num(j["scene_height"], 0.0f, 0.0f, 1e6f);
+    r.yaw = num(j["yaw"], 0.f, -180.f, 180.f);
+    r.pitch = num(j["pitch"], 0.f, -90.f, 90.f);
+    r.cameraDistance = num(j["camera_distance"], 0.f, 0.f, 1e6f);
     r.stretch = num(j["stretch"], 1.0f, 0.05f, 20.0f);
     r.opacity = num(j["opacity"], r.opacity, 0.0f, 1.0f);
     r.flipX = j["flip_x"].asBool(false);
@@ -342,10 +357,11 @@ void registerReferenceCommands(CommandRegistry& registry) {
             return true;
         };
         if (!num("x", r.center.x, -10.0f, 11.0f) || !num("y", r.center.y, -10.0f, 11.0f) ||
-            !num("height", r.height, 0.01f, 20.0f) || !num("stretch", r.stretch, 0.05f, 20.0f) ||
-            !num("opacity", r.opacity, 0.0f, 1.0f) || !num("origin_x", r.origin.x, -1e6f, 1e6f) ||
-            !num("origin_y", r.origin.y, -1e6f, 1e6f) || !num("origin_z", r.origin.z, -1e6f, 1e6f) ||
-            !num("scene_height", r.sceneHeight, 1e-6f, 1e6f))
+            !num("yaw", r.yaw, -180, 180) || !num("pitch", r.pitch, -90, 90) ||
+            !num("camera_distance", r.cameraDistance, 0, 1e6f) || !num("height", r.height, 0.01f, 20.0f) ||
+            !num("stretch", r.stretch, 0.05f, 20.0f) || !num("opacity", r.opacity, 0.0f, 1.0f) ||
+            !num("origin_x", r.origin.x, -1e6f, 1e6f) || !num("origin_y", r.origin.y, -1e6f, 1e6f) ||
+            !num("origin_z", r.origin.z, -1e6f, 1e6f) || !num("scene_height", r.sceneHeight, 1e-6f, 1e6f))
             return "numbers only";
         for (auto [key, flag] : {std::pair{"flip_x", &r.flipX}, std::pair{"flip_y", &r.flipY}, std::pair{"locked", &r.locked},
                                  std::pair{"visible", &r.visible}, std::pair{"in_renders", &r.inRenders}, std::pair{"embed", &r.embed}})
@@ -353,8 +369,10 @@ void registerReferenceCommands(CommandRegistry& registry) {
         return {};
     };
     const std::vector<ParamSpec> setParams = {
-        {"mode", T::String, "behind (a backdrop fixed to the view) or scene (a plane by the model that turns with the view).", false},
-        {"plane", T::String, "In the scene: front, side or top (placed just behind the model as that view sees it).", false},
+        {"mode", T::String,
+         "behind (a backdrop fixed to the view) or scene (a plane by the model that turns with the view).", false},
+        {"plane", T::String, "In the scene: front, side or top (placed just behind the model as that view sees it).",
+         false},
         {"x", T::Number, "Behind: centre across the view, 0 (left) to 1 (right).", false},
         {"y", T::Number, "Behind: centre down the view, 0 (top) to 1 (bottom).", false},
         {"height", T::Number, "Behind: height as a fraction of the view's height.", false},
@@ -362,6 +380,10 @@ void registerReferenceCommands(CommandRegistry& registry) {
         {"origin_y", T::Number, "In the scene: the plane's centre, Y.", false},
         {"origin_z", T::Number, "In the scene: the plane's centre, Z.", false},
         {"scene_height", T::Number, "In the scene: height in scene units.", false},
+        {"yaw", T::Number, "Horizontal degrees relative to plane. Front +45 for three-quarter.", false},
+        {"pitch", T::Number, "Elevation in degrees", false},
+        {"camera_distance", T::Number,
+         "World distance from reference origin to lens, 0 orthographic. Set plane origin at the subject.", false},
         {"stretch", T::Number, "Width against the image's own proportions (1 keeps them).", false},
         {"opacity", T::Number, "How strongly it shows, 0-1.", false},
         {"flip_x", T::Bool, "Mirror it left to right.", false},
@@ -409,8 +431,9 @@ void registerReferenceCommands(CommandRegistry& registry) {
                       if (doc.references.empty()) return {false, "No reference images"};
                       const double i = argNumber(a, "index", double(doc.references.size() - 1));
                       if (!(i >= 0.0 && i < double(doc.references.size()))) return {false, "No reference " + std::to_string(int(i))};
-                      ReferenceImage& r = doc.references[size_t(i)];
+                      ReferenceImage r = doc.references[size_t(i)];
                       if (const std::string e = place(doc, r, a); !e.empty()) return {false, "reference_set: " + e};
+                      doc.references[size_t(i)] = r;
                       doc.modified = true;
                       return {true, "Reference '" + r.name + "'"};
                   }});

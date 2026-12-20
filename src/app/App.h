@@ -1056,7 +1056,8 @@ private:
     bool aiApplyView(const Args& args, std::string& error); // view_set's preset / yaw / elevation / frame / zoom / ortho
     bool aiRenderView(const Camera& cam, int width, int height, Image& img, std::string& error,
                       const RenderSettings* settings = nullptr); // settings: as the screen has them (Frozen views); null: the agent's
-    Json aiLiveTool(const std::string& name, const Args& args, bool& ok); // viewport_image, view_set, ...
+    Json aiLiveTool(const std::string& name, const Args& args, bool& ok,
+                    Image* capture = nullptr); // viewport_image, view_set, ...
     // Brush Lab (AI brush designer)
     std::shared_ptr<StudioSignInJob> signInJob_; // Preferences > AI > Studio sign-in, while it runs
     bool showBrushLab_ = false; // floating; opened from the top shelf's AI Brush or the Brush palette

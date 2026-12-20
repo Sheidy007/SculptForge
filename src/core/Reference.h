@@ -48,6 +48,7 @@ struct ReferenceImage {
     glm::vec3 origin{0.0f};       // In the scene: the plane's centre, world space
     float height = 0.8f;          // Behind: fraction of the canvas's height
     float sceneHeight = 0.0f;     // In the scene: world units (0: not placed yet, placed from the scene's bounds)
+    float yaw = 0, pitch = 0, cameraDistance = 0; // calibrated offset, degrees; zero distance is orthographic
     float stretch = 1.0f;         // width / (height x the image's aspect): 1 keeps the image's proportions
     float opacity = 0.5f;
     bool flipX = false, flipY = false;
