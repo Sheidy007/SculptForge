@@ -142,7 +142,24 @@ public final class AdbBridgeProvider extends ContentProvider {
         }
     }
 
-    @Override public boolean onCreate() { return true; }
+    private File liveEndpoint() {
+        return new File(getContext().getFilesDir(), "sculptforge/ai-live.sock");
+    }
+
+    @Override public boolean onCreate() {
+        // This provider runs in the SDL process and is created before the Activity.
+        // After a system kill the old filesystem socket can survive its listener.
+        // Never probe by connecting, which would generate a spurious AI session.
+        String path = liveEndpoint().getAbsolutePath();
+        try {
+            if (android.system.OsConstants.S_ISSOCK(android.system.Os.lstat(path).st_mode))
+                android.system.Os.unlink(path);
+        } catch (android.system.ErrnoException e) {
+            if (e.errno != android.system.OsConstants.ENOENT)
+                android.util.Log.w("SculptForge", "Cannot clear stale AI socket", e);
+        }
+        return true;
+    }
 
     @Override public synchronized Bundle call(String method, String arg, Bundle extras) {
         requireShell();
@@ -173,7 +190,7 @@ public final class AdbBridgeProvider extends ContentProvider {
         if ("status".equals(method)) {
             Bundle status = result(session != null && !session.closed ? "open" : "closed", null);
             status.putInt("sculptProtocol", 1);
-            status.putBoolean("listenerPresent", new File(getContext().getFilesDir(), "sculptforge/ai-live.sock").exists());
+            status.putBoolean("listenerPresent", liveEndpoint().exists());
             status.putBoolean("sessionBound", SculptSessionService.attached);
             status.putBoolean("interactive", getContext().getSystemService(android.os.PowerManager.class).isInteractive());
             status.putBoolean("pending", session != null && !session.closed &&
@@ -189,7 +206,7 @@ public final class AdbBridgeProvider extends ContentProvider {
             if (session != null && !session.closed) return result("error", "session already open");
             if (session != null) session.close();
             session = null;
-            File endpoint = new File(getContext().getFilesDir(), "sculptforge/ai-live.sock");
+            File endpoint = liveEndpoint();
             LocalSocket socket = new LocalSocket();
             try {
                 socket.connect(new LocalSocketAddress(endpoint.getAbsolutePath(),
