@@ -70,8 +70,20 @@ IFS=. read -r ma mi pa <<<"$version"
 code=$((ma * 1000000 + mi * 1000 + pa)) # 0.12.6 -> 12006: a newer version installs over an older one
 
 if [ -n "$adb_bridge" ]; then
-    version="${version}-mcp.5"
-    code=$((code + 4))
+    version="${version}-mcp.6"
+    code=$((code + 5))
+    ort="$PWD/$out/ort-1.32.0"
+    mkdir -p "$ort"
+    (
+        cd "$ort"
+        checksum="8e8dbb412ed4939675a157702f0c1e3621b436a645af7f7244536ac20bfad628  runtime.aar"
+        if ! echo "$checksum" | sha256sum --status -c -; then
+            curl -fsSL --retry 3 'https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.32.0/onnxruntime-android-1.32.0.aar' -o runtime.aar
+        fi
+        echo "$checksum" | sha256sum -c -
+        unzip -oq runtime.aar 'headers/*' 'jni/*/libonnxruntime.so'
+    )
+    bridge_cmake+=("-DSF_ORT_DIR=$ort")
 fi
 
 # Store builds: no update check, no payment links, no dev stamp; the checkout's path is mapped out of every string in the code
@@ -142,6 +154,7 @@ for abi in "${abis[@]}"; do
     ${CMAKE_CXX_COMPILER_LAUNCHER:+-DCMAKE_C_COMPILER_LAUNCHER=$CMAKE_CXX_COMPILER_LAUNCHER -DCMAKE_CXX_COMPILER_LAUNCHER=$CMAKE_CXX_COMPILER_LAUNCHER}
   cmake --build "$b" --target sculptforge -- -k 0 # (all compile errors in one CI run)
   mkdir -p "$jni/$abi"
+  if [ -n "$adb_bridge" ]; then cp "$ort/jni/$abi/libonnxruntime.so" "$jni/$abi/"; fi
   cp "$b/libmain.so" "$jni/$abi/"
   cp "$(find "$b" -name libSDL3.so -print -quit)" "$jni/$abi/"
   # Google Play reads crash reports with the symbol tables the strip below removes: the bundle's own copy goes in a zip beside it.

@@ -822,6 +822,9 @@ void App::drawPalette_Generate() {
             },
             this, window_, filters, 2, nullptr, false);
     }
+#ifdef SF_MINI
+    drawMini();
+#endif
     ui::HelpText("Choose image", nullptr, "A sketch, concept, logo, photo or height map (or drop one on the window).", "Generate");
     ImGui::BeginDisabled(refImage_.empty());
     const float third = (ImGui::GetContentRegionAvail().x - 2.0f * ImGui::GetStyle().ItemSpacing.x) / 3.0f;

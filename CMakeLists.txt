@@ -882,6 +882,11 @@ if(SCULPTFORGE_BUILD_APP)
   endif()
   if(ANDROID)
     target_link_libraries(sculptforge PRIVATE android log GLESv3 EGL)
+    if(SCULPTFORGE_ANDROID_ADB_LIVE AND SF_ORT_DIR)
+      target_include_directories(sculptforge SYSTEM PRIVATE "${SF_ORT_DIR}/headers")
+      target_compile_definitions(sculptforge PRIVATE SF_MINI=1)
+      target_link_libraries(sculptforge PRIVATE "${SF_ORT_DIR}/jni/${ANDROID_ABI}/libonnxruntime.so")
+    endif()
   endif()
   target_compile_definitions(sculptforge PRIVATE SCULPTFORGE_VERSION="${PROJECT_VERSION}"
                                                  SCULPTFORGE_PRERELEASE="${SCULPTFORGE_PRERELEASE}"

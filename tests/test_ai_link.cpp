@@ -1090,3 +1090,18 @@ TEST(asset_separation) {
     CHECK(undoOnce(d) && d.partCount() == 4 && d.parts[3].visible);
     CHECK(redoOnce(d) && d.partCount() == 6);
 }
+
+#include "app/MiniSurface.h"
+#include "core/MeshCheck.h"
+
+TEST(sculpt_review_forms_hunyuan_surface) {
+    constexpr int n = 13;
+    std::vector<float> grid(n*n*n);
+    for(int z=0;z<n;z++)for(int y=0;y<n;y++)for(int x=0;x<n;x++){
+        glm::vec3 p=glm::vec3(x,y,z)-6.f;
+        grid[(z*n+y)*n+x]=18.5f-glm::dot(p,p);
+    }
+    auto mesh=sf::mini::surface(grid,n);
+    CHECK(mesh.triangleCount()>100);
+    CHECK(sf::checkMesh(mesh).total()==0);
+}

@@ -370,6 +370,7 @@ private:
     void liftFieldOverKeyboard(); // (SoftKeyboard.h)
     void drawBrushLab();
     void drawImageTo3D();
+    void drawMini();
     // Generate 3D's key field: applies (memory + keychain) on paste, Enter or leaving it, then shows "Key saved (...abcd)"
     // with Remove key, or Get a key when there is none (PanelGenerate3D.cpp).
     void drawGenerateKey(const char* label, char* buf, size_t size, std::string& applied, const char* account,
