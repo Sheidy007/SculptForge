@@ -38,7 +38,15 @@ public:
                 pixel = eglCreatePbufferSurface(display, config, size);
         }
         // On drivers without pbuffers this also tries a surfaceless EGL context.
-        return eglMakeCurrent(display, pixel, pixel, context) == EGL_TRUE;
+        if (eglMakeCurrent(display, pixel, pixel, context) == EGL_TRUE) return true;
+        // A display power transition can invalidate the old pbuffer while
+        // leaving the context intact. Rebind before dispatching any command.
+        if (pixel == EGL_NO_SURFACE) return false;
+        eglDestroySurface(display, pixel);
+        pixel = EGL_NO_SURFACE;
+        if (eglMakeCurrent(display, pixel, pixel, context) == EGL_TRUE) return true;
+        attempted = false;
+        return false;
     }
     void leave() {
         eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);

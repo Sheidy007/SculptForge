@@ -1440,6 +1440,16 @@ int App::run() {
             }
         };
         SDL_Event e;
+#ifdef __ANDROID__
+        // In the background no frame will clear foreground redraw timers.
+        // Sleep until the bridge wakes us. Pace long jobs without slowing
+        // individual dabs or processing input from another app.
+        if (inBackground_ && ai::localBridgeAvailable()) {
+            const bool work = aiLinkHasWork() || asyncStroke_ || commandRunning();
+            const int waitMs = !work ? 500 : (asyncStroke_ ? 1 : 8);
+            if (SDL_WaitEventTimeout(&e, waitMs)) onEvent(e);
+        } else
+#endif
         if (!continuous && !draw && !(inBackground_ && aiLinkHasWork())) {
             int timeout = io.WantTextInput ? kCaretTickMs : kIdleTickMs;
             if (redrawAt_ > 0.0) timeout = std::clamp(int((redrawAt_ - t0) * 1000.0) + 1, 0, timeout);

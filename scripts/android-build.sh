@@ -69,6 +69,11 @@ version=$(sed -nE 's/^project\(SculptForge VERSION ([0-9.]+).*/\1/p' CMakeLists.
 IFS=. read -r ma mi pa <<<"$version"
 code=$((ma * 1000000 + mi * 1000 + pa)) # 0.12.6 -> 12006: a newer version installs over an older one
 
+if [ -n "$adb_bridge" ]; then
+    version="${version}-mcp.2"
+    code=$((code + 1))
+fi
+
 # Store builds: no update check, no payment links, no dev stamp; the checkout's path is mapped out of every string in the code
 # (assert and log text, debug info), so two machines building the same tag in different folders get the same libraries.
 store_cmake=() store_gradle=()

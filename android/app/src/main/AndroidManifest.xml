@@ -37,6 +37,10 @@
         </activity>
         <!-- Disabled in normal APKs. Explicit ADB-bridge builds expose only the local ADB shell,
              not a TCP port or a general Android command executor. -->
+        <service android:name=".SculptSessionService"
+            android:enabled="${sfAdbBridgeEnabled}"
+            android:exported="true"
+            android:permission="android.permission.FOREGROUND_SERVICE" />
         <provider
             android:name=".AdbBridgeProvider"
             android:authorities="${applicationId}.adbbridge"

@@ -173,6 +173,8 @@ public final class AdbBridgeProvider extends ContentProvider {
         if ("status".equals(method)) {
             Bundle status = result(session != null && !session.closed ? "open" : "closed", null);
             status.putInt("sculptProtocol", 1);
+            status.putBoolean("sessionBound", SculptSessionService.attached);
+            status.putBoolean("interactive", getContext().getSystemService(android.os.PowerManager.class).isInteractive());
             status.putBoolean("pending", session != null && !session.closed &&
                     (session.outstanding || session.reading.get() || !session.replies.isEmpty()));
             return status;
