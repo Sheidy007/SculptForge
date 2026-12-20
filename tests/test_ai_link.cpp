@@ -1014,6 +1014,22 @@ TEST(ai_link_local_workspace_policy) {
     CHECK(p.classify(reg.find("save_project"), "save_project", {{"path", p.localReferenceDir + "/bad.sfproj"}}).verdict == AiVerdict::Deny);
     std::filesystem::remove_all(d);
 }
+TEST(animated_asset_followers) {
+    CommandRegistry reg;
+    Document d;
+    d.setMesh(makePlane(8));
+    d.addPart(makePlane(3), "Lock", false, 1);
+    CHECK(reg.execute(d, "skeleton_bind", {{"joints", std::string("Head,-1,0,0,0,1|Tip,0,0,0,0,1")}, {"rigid",std::string("Head")}}).ok);
+    CHECK(reg.execute(d, "skeleton_follow", {{"joint",std::string("Tip")},{"names",std::string("Lock")}}).ok);
+    CHECK(reg.execute(d, "skeleton_clip", {{"action",std::string("key")},{"time",0.},{"turns",std::string("Tip,0,25,0")}}).ok);
+    CHECK(!d.parts[1].moved());
+    CHECK(reg.execute(d, "skeleton_clip", {{"action",std::string("sample")},{"time",0.}}).ok);
+    CHECK(d.parts[1].moved());
+    CHECK(reg.execute(d,"skeleton_reset").ok);
+    CHECK(std::abs(d.parts[1].transform[0][0]-1.f)<1e-5f);
+    CHECK(!reg.execute(d, "skeleton_clip", {{"action",std::string("key")},{"time",1.},{"turns",std::string("Missing,0,25,0")}}).ok);
+}
+
 TEST(animated_asset_roundtrip) {
     auto dir = scratchDir("sf_animated_asset");
     CommandRegistry reg;

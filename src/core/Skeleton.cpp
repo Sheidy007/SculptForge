@@ -505,6 +505,28 @@ bool setSkeletonPose(Document& doc, const std::vector<glm::quat>& pose, const st
         message = "The pose has the wrong number of joints";
         return false;
     }
+    // Carry rigid accessories in world space without baking or touching guide vertices.
+    const auto& activeRig = *doc.mesh.skin;
+    const auto& skel = *activeRig.skeleton;
+    const auto& followers = doc.projectSettings["jointFollowers"][std::to_string(skel.figure)];
+    std::vector<std::pair<int, glm::mat4>> placements;
+    if (followers.isObject()) {
+        const auto before = skinMatrices(skel, activeRig.pose);
+        const auto after = skinMatrices(skel, pose);
+        std::set<std::string> seen;
+        for (int i = 0; i < doc.partCount(); ++i) {
+            const auto& part = doc.parts[i];
+            const auto& name = followers[part.name].asString();
+            if (name.empty()) continue;
+            const int j = skel.find(name);
+            if (j < 0 || doc.partMesh(i).skin || !seen.insert(part.name).second) {
+                message = "Check follower name and joint: " + part.name;
+                return false;
+            }
+            if (before[j] != after[j])
+                placements.emplace_back(i, after[j] * glm::inverse(before[j]) * part.transform);
+        }
+    }
     UndoBatchScope batch; // every Part of the figure in one undo step
     size_t moved = 0;
     for (int i : parts) {
@@ -520,6 +542,7 @@ bool setSkeletonPose(Document& doc, const std::vector<glm::quat>& pose, const st
         UndoRecord r = session.finish(m, doc.partBvh(i), label);
         if (!r.empty()) doc.partUndo(i).push(std::move(r));
     }
+    for (const auto& [i, matrix] : placements) doc.setPartTransform(i, matrix, label);
     message = label + ": " + vertexCountText(moved) + (parts.size() > 1 ? " in " + std::to_string(parts.size()) + " Parts" : "");
     return true;
 }
@@ -741,10 +764,47 @@ void registerSkeletonCommands(CommandRegistry& reg) {
                  d.undo.push(std::move(r));
                  return {true, "Weighted " + std::to_string(changed) + " vertices"};
              }});
+    reg.add({"skeleton_follow", "Attach named unskinned Parts to a joint without baking placement or guides. Bind pose only.",
+             {{"names", T::String, "Unique Part names separated by |. Keep names stable.", true},
+              {"joint", T::String, "Joint name. Empty to detach.", true}},
+             [](Document& d, const Args& a) -> CommandResult {
+                 if (!skinFits(d.mesh) || !d.mesh.skin->atBind() || d.activePartInfo().moved())
+                     return {false, "Select an identity rig at bind"};
+                 const auto& s = *d.mesh.skin->skeleton;
+                 const auto joint = argString(a, "joint");
+                 if (!joint.empty() && s.find(joint) < 0) return {false, "Unknown joint"};
+                 const auto id = std::to_string(s.figure);
+                 Json all = d.projectSettings["jointFollowers"];
+                 if (!all.isObject()) all = Json::object();
+                 Json map = all[id];
+                 if (!map.isObject()) map = Json::object();
+                 const auto names = argString(a, "names");
+                 if (names.empty() || names.back() == '|') return {false, "Missing names"};
+                 std::istringstream in(names);
+                 std::string name;
+                 size_t count = 0;
+                 while (std::getline(in, name, '|')) {
+                     int at = -1;
+                     for (int i = 0; i < d.partCount(); ++i) {
+                         if (d.parts[i].name != name) continue;
+                         if (at >= 0) return {false, "Ambiguous Part: " + name};
+                         at = i;
+                     }
+                     if (name.empty() || (!joint.empty() && (at < 0 || d.partMesh(at).skin)))
+                         return {false, "Missing or skinned Part: " + name};
+                     map.set(name, joint);
+                     ++count;
+                 }
+                 all.set(id, map);
+                 d.projectSettings.set("jointFollowers", all);
+                 d.modified = true;
+                 return {true, "Updated followers: " + std::to_string(count)};
+             }});
     reg.add({"skeleton_clip",
              "Project rotation clip. Record current pose at seconds, sample interpolated pose, list, delete key or "
              "clear. Reset to bind after sampling before export_glb rig=true.",
              {{"action", T::String, "key, sample, list, delete, clear", true},
+              {"turns", T::String, "key only: joint,x,y,z|... absolute degrees. Omitted joints at bind. Does not pose mesh.", false},
               {"time", T::Number, "Seconds 0..3600", false}},
              [](Document& d, const Args& a) -> CommandResult {
                  auto action = argString(a, "action");
@@ -778,13 +838,29 @@ void registerSkeletonCommands(CommandRegistry& reg) {
                      clip.times.erase(it);
                      clip.poses.erase(clip.poses.begin() + idx);
                  } else if (action == "key") {
+                     auto frame = rig.pose;
+                     if (a.contains("turns")) {
+                         frame.assign(frame.size(), glm::quat(1, 0, 0, 0));
+                         std::istringstream rows(argString(a, "turns"));
+                         std::string row;
+                         std::set<int> seen;
+                         while (std::getline(rows, row, '|')) {
+                             auto k = row.find(',');
+                             int j = s.find(row.substr(0, k));
+                             glm::vec3 angles;
+                             if (j < 0 || k == std::string::npos || !seen.insert(j).second ||
+                                 !parseVec3(row.substr(k+1), angles) || !(glm::length(angles) < 36000))
+                                 return {false, "Invalid joint turn: " + row};
+                             frame[j] = eulerRotation(angles);
+                         }
+                     }
                      if (exists)
-                         clip.poses[idx] = rig.pose;
+                         clip.poses[idx] = frame;
                      else {
                          if (clip.times.size() >= 1024 || (clip.times.size() + 1) * s.joints.size() > 262144)
                              return {false, "Clip full"};
                          clip.times.insert(it, t);
-                         clip.poses.insert(clip.poses.begin() + idx, rig.pose);
+                         clip.poses.insert(clip.poses.begin() + idx, frame);
                      }
                  } else
                      return {false, "Invalid action or missing key"};

@@ -291,3 +291,8 @@ mane_groom applies the new placement when building a fresh mesh.
 
 * `stroke brush=Paint color=#bd8140 points=0,0,1 radius=0.04 strength=0.6` paints front-facing vertices on the active editable paint layer in one undo step. Use `paint_target target=vertex` first if targeting a texture. Omitting color uses the current palette. The inline colour does not change the palette. Sculpt-only filters visible_only, surface_distance and contact_facing are rejected.
 * `texture_views indices="0 1" mirror_side=true balance=true` uses the same orthographic side photo for both profiles in a single blend. Requires exactly one unrotated side view. Use only for symmetric features. The opposite projection tests visibility against the actual mesh and leaves calibration unchanged.
+
+### mcp.30
+
+* With an active skinned mesh at bind, use `skeleton_follow joint=Head names="Fringe|Crown"` to carry unskinned Parts in project poses and samples. Give each Part a unique stable name, use a single skeleton for those Parts, and pass an empty joint to detach. Transforms are applied without flattening guides or painting over textures. Followers are project placements, not GLB skin weights.
+* `skeleton_clip action=key time=1 turns="Head,-12,0,0|Jaw,31,0,0"` stores a complete key without deforming the current scene. Unlisted joints use bind rotations. Omit turns to capture the current pose. Inspect with action=sample, then skeleton_reset.
