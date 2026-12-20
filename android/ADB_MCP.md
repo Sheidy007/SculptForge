@@ -1,5 +1,7 @@
 # Android AI Live / ADB bridge (opt-in sideload builds)
 
+[Запись проекта и экспорт MP4 в галерею](PROJECT_FILM.md)
+
 [План работ, критерии проверки и пример для Android MCP Agent](AI_SCULPT_PLAN.md)
 
 The Android MCP controlling the phone can use SculptForge's own named tools, not just tap coordinates. The bridge is a local ContentProvider transport to the existing AI Live Unix-domain socket. It uses Android's shell UID and DUMP permission; no TCP port, root, storage permission, background network service, or general-purpose Android code execution is added. The component is disabled in normal builds and cannot be enabled by the store build script. In the explicit Android bridge build AI Live defaults to on. The existing file, script, network and studio-policy checks remain in effect. The local fork is a separate non-membership build; it never claims an entitlement to upstream paid services.

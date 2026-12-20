@@ -429,6 +429,41 @@ void registerReferenceCommands(CommandRegistry& registry) {
                       doc.modified = true;
                       return {true, std::to_string(doc.references.size()) + " reference images left"};
                   }});
+    registry.add({"reference_calibrate",
+        "Scale a scene plane from two normalized landmarks and anchor the first at a world point. Preserves plane orientation and flips.",
+        {{"index",T::Number,"Scene reference index.",true},
+         {"u",T::Number,"First landmark X (0..1).",true},{"v",T::Number,"First landmark Y (0..1).",true},
+         {"u2",T::Number,"Second landmark X.",true},{"v2",T::Number,"Second landmark Y.",true},
+         {"distance",T::Number,"Known world distance between landmarks.",true},
+         {"x",T::Number,"First world X.",true},{"y",T::Number,"First world Y.",true},{"z",T::Number,"First world Z.",true}},
+        [](Document& doc,const Args& a)->CommandResult {
+            const double i=argNumber(a,"index",-1);
+            if (!(i>=0 && i<double(doc.references.size())) || std::floor(i)!=i) return {false,"Bad reference index"};
+            auto& ref=doc.references[size_t(i)];
+            if (!ref.image || ref.mode!=ReferenceMode::Scene) return {false,"Load a scene plane first"};
+            double u=argNumber(a,"u",-1), v=argNumber(a,"v",-1), u2=argNumber(a,"u2",-1), v2=argNumber(a,"v2",-1);
+            for (double k : {u,v,u2,v2}) if (!(k>=0 && k<=1)) return {false,"Landmarks must be normalized"};
+            const double aspect=ref.aspect()*ref.stretch;
+            const double length=std::hypot((u2-u)*aspect,v2-v);
+            if (!(length>1e-6)) return {false,"Use distinct landmarks"};
+            const double h=argNumber(a,"distance",0)/length;
+            if (!(h>=1e-6 && h<=1e6)) return {false,"Invalid scale"};
+            glm::vec3 anchor;
+            for (int k=0;k<3;k++) {
+                const double coord=argNumber(a,std::string(1,"xyz"[k]),1e9);
+                if (!(std::abs(coord)<=1e6)) return {false,"Expected world anchor x,y,z"};
+                anchor[k]=float(coord);
+            }
+            glm::vec3 x,y,n;
+            ref.axes(x,y,n);
+            const glm::vec3 origin=anchor-x*float((u-0.5)*h*aspect*(ref.flipX ? -1:1))
+                                         -y*float((v-0.5)*h*(ref.flipY ? -1:1));
+            if (glm::any(glm::greaterThan(glm::abs(origin),glm::vec3(1e6f)))) return {false,"Anchor out of range"};
+            ref.sceneHeight=float(h);
+            ref.origin=origin;
+            doc.modified=true;
+            return {true,"Calibrated scene height "+std::to_string(h)};
+        }});
     registry.add({"reference_pair",
                   "A front and a side reference in one go: both planes in the scene, behind the model, the same height.",
                   {{"front", T::String, "The front image.", true}, {"side", T::String, "The side image.", true},

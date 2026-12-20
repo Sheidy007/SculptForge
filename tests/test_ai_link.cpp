@@ -13,6 +13,8 @@
 #include "cli/McpTools.h"
 #include "core/Commands.h"
 #include "core/Json.h"
+#include "core/ProjectFilm.h"
+#include "core/Project.h"
 #include "link/AiLink.h"
 #include "link/AiLinkSession.h"
 
@@ -811,6 +813,41 @@ TEST(mcp_headless_list_keeps_history_tools) {
     for (const Json& t : list.items()) names.insert(t["name"].asString());
     for (const char* want : {"batch", "checkpoint_save", "checkpoint_list", "checkpoint_restore", "part_list"}) CHECK(names.count(want) == 1);
     for (const std::string& n : names) CHECK(isHistoryTool(n) == (n == "batch" || n.rfind("checkpoint_", 0) == 0));
+}
+
+TEST(project_film_round_trip) {
+    const auto root=scratchDir("sf_project_film");
+    Document doc;
+    CommandRegistry reg;
+    CHECK(reg.execute(doc,"new_sphere",{{"subdivisions",2.0}}).ok);
+    film::Recording rec;
+    CHECK(rec.attach(doc,root));
+    const auto id=rec.id;
+    const auto stamp=film::sceneKey(doc);
+    Image frame;
+    frame.width=frame.height=film::side;
+    frame.rgba.assign(film::side*film::side*4,255);
+    CHECK(rec.append(frame,stamp));
+    CHECK(reg.execute(doc,"mane_lock",{{"points",std::string("0,0,0 0.1,0.2,0 0.15,0.5,0.1")}}).ok);
+    CHECK(film::sceneKey(doc)!=stamp);
+    CHECK(rec.append(frame,film::sceneKey(doc)));
+    std::string err;
+    const auto path=root+"/test.sfproj";
+    Json plan=Json::object();
+    plan.set("note","Inspect eyelid");
+    doc.projectSettings.set("sculptPlan",plan);
+    CHECK(saveProject(path,doc,err));
+    Document restored;
+    CHECK(loadProject(path,restored,err));
+    film::Recording reopened;
+    CHECK(reopened.attach(restored,root));
+    CHECK(reopened.id==id && reopened.count==2);
+    CHECK(reg.execute(restored,"sculpt_context",{}).message.find("Inspect eyelid")!=std::string::npos);
+    CHECK(reg.execute(restored,"new_sphere",{{"subdivisions",2.0}}).ok);
+    CHECK(reopened.attach(restored,root));
+    CHECK(reopened.id!=id && reopened.count==0);
+    CHECK(restored.projectSettings["sculptPlan"].isNull());
+    std::filesystem::remove_all(root);
 }
 
 TEST(agent_context_and_part_id) {

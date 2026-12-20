@@ -754,9 +754,22 @@ Json mcpLiveTools() {
                              "Look after every step and correct what you see.");
     tools.push(std::move(image));
     tools.push(liveTool("view_set", "Turn and frame the camera the user sees (and viewport_image renders).", view()));
+#ifdef __ANDROID__
+    tools.push(liveTool("sculpt_checkpoint","Save a unique recovery copy inside the AI workspace without changing the open project.",{}));
+    tools.push(liveTool("project_timelapse","Publish a clean MP4 to Android Gallery. Poll status=true until saved. Only on explicit user request.",
+        {{"seconds",schemaProp("number","1..600 at 30 fps (15 default), or 0 for every frame.")},
+         {"fps",schemaProp("number","1..30 edits per second if seconds=0.")},
+         {"status",schemaProp("boolean","Read progress without starting a new movie.")}}));
+#endif
+    tools.push(liveTool("sculpt_stage","Project memory. 1 volumes, 2 proportions, 3 secondary, 4 face, 5 neck/mane, 6 locks, 7 topology, 8 detail, 9 materials. Inspect before advancing.",
+        {{"goal",schemaProp("string","Project goal (required initially).")},{"note",schemaProp("string","Assessment and next edit.")},
+         {"stage",schemaProp("number","1..9, advance by one after visual review.")},{"verified",schemaProp("boolean","Confirm visual assessment.")}}));
     tools.push(liveTool("viewport_multiview",
                         "Inspect 1..3 square orthographic PNGs at the same scale without moving the user's camera.",
-                        {{"views", schemaProp("string", "Space-separated front right left back top bottom three_quarter. Default front right three_quarter.")},
+                        {{"recent",schemaProp("number","Android: last 1..3 recorded edits instead of camera presets.")},
+                         {"center",schemaProp("string","World x,y,z for a close-up with radius.")},{"radius",schemaProp("number","World framing radius.")},
+                         {"framing",schemaProp("string","start stores scale and center, reuse matches them.")},
+                         {"views", schemaProp("string", "Space-separated front right left back top bottom three_quarter. Default front right three_quarter.")},
                          {"size", schemaProp("number", "Pixels per side, 256..512, default 384.")}}));
     tools.push(liveTool("surface_pick",
                         "Read active surface at calibrated reference samples. Ordered world positions, geometric normals and triangle indices, null on miss. No edits.",
@@ -771,7 +784,8 @@ Json mcpLiveTools() {
     tools.push(viewCloseupTool()); // (one schema with the headless server: cli/McpTools.h)
     tools.push(liveTool("stroke_sequence",
         "Authorized local live mode only: run 1..16 native strokes on the active Part, one visible edit per frame, stop on error and return a final viewport PNG. No arbitrary commands. Each stroke is individually undoable.",
-        {{"strokes", schemaProp("string", "JSON array of native stroke argument objects, each with points, brush and radius.")}}));
+        {{"group_undo",schemaProp("boolean","Combine this sequence into one undo group.")},
+         {"strokes", schemaProp("string", "JSON array of native stroke argument objects, each with points, brush and radius.")}}));
     tools.push(liveTool("reference_compare",
         "Compare visible mesh Parts (or the active Part with all=false) with a calibrated transparent scene reference. Returns a three-panel PNG "
         "(reference, clay geometry, silhouette errors) and IoU. Use the same fixed plane for successive edits. "
@@ -790,6 +804,7 @@ Json mcpLiveTools() {
          {"strength", schemaProp("number", "Strength 0..1.")},
          {"pressure", schemaProp("number", "Start pressure 0..1.")},
          {"pressure_end", schemaProp("number", "End pressure 0..1.")},
+         {"dynamics",schemaProp("string","Space-separated pressure,radiusMultiplier,strength samples over the path.")},
          {"taper", schemaProp("number", "End/middle radius 0.1..1 for ordinary dabs.")},
          {"strict", schemaProp("boolean", "Require all supplied samples to hit (default true); false for Move beyond the silhouette.")},
          {"dry_run", schemaProp("boolean", "Check supplied sample hits; do not mutate.")},
@@ -827,6 +842,7 @@ Json mcpLiveTools() {
          {"strict", schemaProp("boolean", "Reject the entire stroke if any sample misses the surface (recommended for AI; default false).")},
          {"pressure", schemaProp("number", "Start pressure 0..1 (default 1).")},
          {"pressure_end", schemaProp("number", "End pressure 0..1.")},
+         {"dynamics",schemaProp("string","Space-separated pressure,radiusMultiplier,strength samples over the path.")},
          {"taper", schemaProp("number", "Ordinary dab radius at stroke ends / middle radius, 0.1..1.")},
          {"surface_distance", schemaProp("boolean", "Constrain along connected surface.")},
          {"visible_only", schemaProp("boolean", "Do not affect hidden-back surfaces.")},
@@ -863,7 +879,7 @@ Json mcpLiveTools() {
 bool mcpIsWindowCommand(const std::string& name) { return name == "viewport_shading"; }
 
 bool mcpIsLiveTool(const std::string& name) {
-    return name == "viewport_multiview" || name == "surface_pick" || name == "viewport_image" || name == "view_set" || name == "view_turntable" || name == "view_closeup" ||
+    return name == "sculpt_checkpoint" || name == "sculpt_stage" || name == "project_timelapse" || name == "viewport_multiview" || name == "surface_pick" || name == "viewport_image" || name == "view_set" || name == "view_turntable" || name == "view_closeup" ||
            name == "stroke_screen" || name == "stroke_sequence" || name == "texture_reference_image" || name == "reference_compare" || name == "stroke_reference";
 }
 

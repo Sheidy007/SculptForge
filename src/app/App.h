@@ -5047,6 +5047,7 @@ private:
     float timelineStripH_ = 0.0f;     // and its height (UI tests: timeline_height)
     bool timelineDrawn_ = false;      // drawTimelineUi has run (before it, framing assumes the strip at its default)
     void registerTimelineUiActions(); // view.timeline, timeline.timelapse, help.benchmark
+    void recordProjectFrame();
     void startTimelapse(const std::string& path, int width, int height, float seconds, int fps);
     void drawFfmpegNeeded(); // "The timelapse needs ffmpeg": the steps, Copy command, Pick ffmpeg, Check again (PanelTimeline.cpp)
     // The same dialog for the turntable (`what`: "turntable GIF" ...): `then` runs once ffmpeg is found; Save PNG frames

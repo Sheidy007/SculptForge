@@ -16,6 +16,9 @@ import java.nio.charset.StandardCharsets;
 
 // SDL's activity runs the app (libmain.so's SDL_main, the same main() as on the desktop).
 public class SculptForgeActivity extends SDLActivity {
+    public String projectFilm(String id,int count,int seconds,int fps) {
+        return GalleryFilm.request(getApplicationContext(),id,count,seconds,fps);
+    }
     @Override
     protected String[] getLibraries() {
         return new String[] {"SDL3", "main"};

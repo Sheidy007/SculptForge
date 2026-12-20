@@ -1771,6 +1771,7 @@ int App::run() {
         renderer_.setProxyPrebuild(perf_.proxyPrebuild);
         updateFocusDetail(); // a streamed micro level: promote what the camera and brush need, before the upload
         syncScene();
+        recordProjectFrame();
         mark();
         notePerformanceFrame(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - syncStart).count());
         splitSync(); // Split view: fixed lenses hold, aspects follow the panes (before the view is compared for motion)

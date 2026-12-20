@@ -162,6 +162,7 @@ void registerAgentTools(CommandRegistry& reg) {
                  result.set("active_name", doc.activePartInfo().name);
                  result.set("undo_steps", double(doc.undo.undoCount()));
                  result.set("dirty", doc.dirty());
+                 result.set("plan",doc.projectSettings["sculptPlan"]);
                  result.set("part_count", doc.partCount());
                  const int end = std::min(doc.partCount(), int(start) + 32);
                  for (int i = int(start); i < end; ++i) {

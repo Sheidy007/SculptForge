@@ -98,6 +98,9 @@ int strokePath(Document& doc, const BrushRecipe* recipe, BrushType type, const P
         error = "No points given";
         return -1;
     }
+    if (!stroke.dynamics.empty() && !recipe && (type==BrushType::Move || type==BrushType::KelvinTwist || type==BrushType::KelvinScale)) {
+        error="Dynamics require a dab brush"; return -1;
+    }
     const float viewLen = glm::length(stroke.view);
     if (!(viewLen > 1e-6f)) {
         error = "The view direction must not be zero";
@@ -147,6 +150,15 @@ int strokePath(Document& doc, const BrushRecipe* recipe, BrushType type, const P
     base.radius = radius;
     base.strength = std::clamp(stroke.strength, 0.0f, 1.0f);
     base.pressure = std::clamp(stroke.pressure, 0.0f, 1.0f);
+    auto dynamics = [&](DabParams& p,size_t index) {
+        if (stroke.dynamics.empty()) return;
+        const float f=float(index)*float(stroke.dynamics.size()-1)/float(std::max<size_t>(1,samples.size()-1));
+        const size_t a=std::min(size_t(f),stroke.dynamics.size()-1);
+        const auto v=glm::mix(stroke.dynamics[a],stroke.dynamics[std::min(a+1,stroke.dynamics.size()-1)],f-float(a));
+        p.pressure=v.x;
+        p.radius*=v.y;
+        p.strength=v.z;
+    };
     base.invert = stroke.invert;
     base.frontFacesOnly = recipe && recipe->frontFacesOnly;
     base.contactFacing = stroke.contactFacing;
@@ -180,12 +192,15 @@ int strokePath(Document& doc, const BrushRecipe* recipe, BrushType type, const P
             for (size_t i = 1; i < samples.size(); ++i) {
                 if (stroke.pressureEnd >= 0.0f)
                     p.pressure = std::clamp(glm::mix(stroke.pressure, stroke.pressureEnd, float(i) / float(samples.size() - 1)), 0.0f, 1.0f);
+                p.radius=radius;
+                dynamics(p,i);
                 p.center = tip;
                 p.strokeDelta = samples[i] + offset - tip;
                 doc.sculptor.dab(mesh, doc.bvh, type, p, stroke.symmetry);
                 tip += p.strokeDelta;
             }
             if (samples.size() == 1) {
+                dynamics(p,0);
                 p.center = tip;
                 doc.sculptor.dab(mesh, doc.bvh, type, p, stroke.symmetry);
             }
@@ -227,6 +242,7 @@ int strokePath(Document& doc, const BrushRecipe* recipe, BrushType type, const P
                 p.radius = radius * glm::mix(stroke.taper, 1.0f, std::sin(3.14159265f * t));
             }
             p.center = hit.position;
+            dynamics(p,index);
             if (stroke.contactFacing && glm::length(hit.normal) > 0.0f) p.pickNormal = glm::normalize(hit.normal); // (as the app's pick)
             p.strokeDelta = haveLast ? hit.position - last : glm::vec3(0.0f);
             last = hit.position;

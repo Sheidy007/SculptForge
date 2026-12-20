@@ -30,6 +30,8 @@ uint32_t Document::newPartId(Part& p) {
 }
 
 void Document::setMesh(Mesh m, std::string name, BVH* built) {
+    for (const char* key : {"filmId", "filmPaused", "sculptPlan"})
+        if (projectSettings.has(key)) projectSettings.set(key, Json());
     mesh = std::move(m);
     mesh.topologyDirty = true;
     if (built) bvh = std::move(*built);

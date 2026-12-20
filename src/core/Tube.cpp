@@ -1805,6 +1805,23 @@ void registerTubeCommands(CommandRegistry& reg) {
         params.insert(params.end(), shapeParams.begin(), shapeParams.end());
         return params;
     };
+    reg.add({"mane_lock","Editable flattened hair lock, root to tip. Vary width, bend, twist and overlaps. Adjust with tube_set_point.",
+        {{"points",T::String,"At least three x,y,z[,radius] guide points.",true},
+         {"radius",T::Number,"Base half width.",false},{"thickness",T::Number,"Thickness ratio 0.05..1.",false},
+         {"turn",T::Number,"Root rotation in degrees.",false},{"twist",T::Number,"Rotation along the lock.",false},
+         {"taper_end",T::Number,"Tip taper fraction.",false},{"name",T::String,"Part name.",false}},
+        [](Document& doc,const Args& a)->CommandResult {
+            TubeShape s;
+            std::string err;
+            if (!parseTubePoints(argString(a,"points"),float(argNumber(a,"radius",0.05)),s.points,err) || s.points.size()<3)
+                return {false,"Need three or more valid guide points"};
+            s.profile=Profile::Ribbon;
+            s.thickness=0.28f;
+            s.taperEnd=0.75f;
+            s.taperStart=0.1f;
+            if (const auto e=applyOptions(s,a); !e.empty()) return {false,e};
+            return tubeAdd(doc,s,false,argString(a,"name","Mane lock"));
+        }});
     reg.add({"tube_new",
              "Tube: sweep a clay tube along a smooth curve through 3D points (like drawing with a 3D pen). By default "
              "a new Tube Part whose points stay editable (tube_set_point, tube_insert_point, tube_delete_point) "

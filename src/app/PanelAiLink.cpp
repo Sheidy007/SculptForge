@@ -17,6 +17,7 @@
 //     stroke_screen (a brush stroke drawn in screen space).
 // A background thread accepts and reads; everything else happens here on the main thread, one message at a time.
 #include "app/App.h"
+#include "app/ProjectFilm.h"
 
 #include "app/I18n.h"
 #include "app/NativeDialog.h"
@@ -28,6 +29,7 @@
 #include "core/AuditLog.h"
 #include "core/DetailPass.h"
 #include "core/PathStroke.h"
+#include "core/Project.h"
 #include "core/TextureProjection.h"
 #include "core/ManagedPolicy.h"
 #include "link/AiLink.h"
@@ -148,6 +150,8 @@ std::string degrees(float radians) {
 // ---------------------------------------------------------------------------
 
 struct App::AiLinkState {
+    std::optional<Camera> reviewCamera;
+    std::string reviewedScene;
     link::AiLinkListener listener;
     link::AiLinkConn conn;
     std::mutex connMutex;  // conn: reads (thread) and writes (main thread)
@@ -198,6 +202,7 @@ struct App::AiLinkState {
     struct Sequence {
         Json id;
         std::vector<Args> strokes;
+        uint64_t undoGroup=0;
         size_t next = 0;
         uint32_t part = 0;
         std::string result;
@@ -394,6 +399,8 @@ void App::pollAiLink() {
     }
     for (auto& e : events) {
         if (e.kind == AiLinkState::Event::Kind::Connected) {
+            s.reviewCamera.reset();
+            s.reviewedScene.clear();
             s.session = std::make_unique<link::AiLinkSession>(link::makePairingCode(), ai::localBridgeAvailable());
 #ifdef __ANDROID__
             if (s.session->authorizedLocal()) {
@@ -498,8 +505,11 @@ void App::pollAiLink() {
         const auto start = std::chrono::steady_clock::now();
         const auto before = doc_.undo.undoCount();
         const auto revision = doc_.undo.revision();
+        const auto previousSeq = doc_.undo.lastUndo() ? doc_.undo.lastUndo()->seq : 0;
         runCommand("stroke", args);
         labelAiUndo(seq.part, before, revision);
+        if (seq.undoGroup && doc_.undo.revision()!=revision && doc_.undo.lastUndo() && doc_.undo.lastUndo()->seq>previousSeq)
+            doc_.undo.lastUndo()->batch=seq.undoGroup;
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
         auditLive(s.session->client(), "stroke", args, lastCommandOk_, status_, int64_t(ms));
         seq.result += std::to_string(seq.next + 1) + ": " + status_ + " (" + std::to_string(ms) + " ms)\n";
@@ -678,6 +688,7 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
         AiLinkState::Sequence seq;
         seq.id = call.id;
         seq.part = activePartInfoId();
+        if (argBool(call.args,"group_undo",false)) seq.undoGroup=nextUndoSeq();
         for (const Json& item : list.items()) {
             Args args;
             if (!item.isObject() || !link::jsonToArgs(item, args)) { reject("Invalid stroke object"); return; }
@@ -1046,7 +1057,7 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
         char view[96];
         std::snprintf(view, sizeof view, "%.9g,%.9g,%.9g", double(-normal.x), double(-normal.y), double(-normal.z));
         Args a{{"points", points}, {"view", std::string(view)}, {"radius", radius * ref.sceneHeight}};
-        for (const char* key : {"brush", "strength", "pressure", "pressure_end", "taper", "surface_distance", "visible_only",
+        for (const char* key : {"brush", "strength", "pressure", "pressure_end", "dynamics", "taper", "surface_distance", "visible_only",
                                 "contact_facing", "facing_angle", "alpha_angle", "curve", "spacing", "seed", "invert", "symmetry"})
             if (const auto it = args.find(key); it != args.end()) a[key] = it->second;
         const uint32_t part = activePartInfoId();
@@ -1106,7 +1117,69 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
         return content;
     }
 
+    if (name == "sculpt_checkpoint") {
+        if (!aiLink_->session->authorizedLocal() || aiLink_->session->policy.localWorkspace.empty() ||
+            !policyAllowsTool(commands_.find("save_project"),"save_project")) return fail("Local project saving unavailable");
+        const auto folder=std::filesystem::path(aiLink_->session->policy.localWorkspace);
+        const auto file=folder/("checkpoint-"+film::newId()+".sfproj");
+        std::error_code ec;
+        if (std::filesystem::exists(file,ec) || ec) return fail("Cannot reserve checkpoint");
+        storeProjectSettings();
+        if (!saveProject(file.string(),doc_,err)) return fail(err);
+        text(file.filename().string());
+        return content;
+    }
+    if (name == "sculpt_stage") {
+        const auto& previous=doc_.projectSettings["sculptPlan"];
+        const double current=previous["stage"].asNumber(1);
+        const double stage=argNumber(args,"stage",current);
+        const auto goal=argString(args,"goal",previous["goal"].asString());
+        const auto note=argString(args,"note");
+        if (!(stage>=1 && stage<=9 && stage<=current+1) || std::floor(stage)!=stage ||
+            goal.empty() || goal.size()>1024 || note.empty() || note.size()>2048)
+            return fail("Provide goal and note. Stages 1..9 advance one at a time.");
+        if (stage>current && (aiLink_->reviewedScene!=film::sceneKey(doc_) || !argBool(args,"verified",false)))
+            return fail("Inspect current multiview, then supply verified=true and a visual assessment");
+        Json plan=Json::object();
+        plan.set("goal",goal);
+        plan.set("stage",stage);
+        plan.set("note",note);
+        doc_.projectSettings.set("sculptPlan",plan);
+        doc_.modified=true;
+        if (stage!=current) aiLink_->reviewedScene.clear();
+        text(plan.dump());
+        return content;
+    }
+    if (name == "project_timelapse") {
+        if (!ai::localBridgeAvailable() || !aiLink_->session->authorizedLocal()) return fail("Local Android only");
+        auto& rec=film::recording;
+        if (rec.id.empty() || rec.id!=doc_.projectSettings["filmId"].asString() || !rec.count)
+            return fail("No captured project frames");
+        const double seconds=argNumber(args,"seconds",15), fps=argNumber(args,"fps",8);
+        if (!(seconds>=0 && seconds<=600 && fps>=1 && fps<=30) || std::floor(seconds)!=seconds || std::floor(fps)!=fps)
+            return fail("Use integer seconds 0..600 and fps 1..30");
+        const auto answer=film::gallery(argBool(args,"status",false) ? -1 : int(seconds),int(fps));
+        if (answer.rfind("error:",0)==0) return fail(answer);
+        text(answer+" recorded="+std::to_string(rec.count)+" "+rec.failure);
+        return content;
+    }
+
     if (name == "viewport_multiview") {
+        if (args.contains("recent")) {
+            const auto& rec=film::recording;
+            const auto n=argNumber(args,"recent",0);
+            if (!ai::localBridgeAvailable() || !aiLink_->session->authorizedLocal() || rec.id.empty() ||
+                rec.id!=doc_.projectSettings["filmId"].asString() || !(n>=1 && n<=3) || std::floor(n)!=n || !rec.count)
+                return fail("Request 1..3 recorded frames of the current Android project");
+            const int first=std::max(0,rec.count-int(n));
+            text("Recorded edits "+std::to_string(first+1)+" through "+std::to_string(rec.count));
+            for (int i=first;i<rec.count;++i) {
+                Image img;
+                if (!Image::load((rec.folder/(std::to_string(i)+".jpg")).string(),img,err) ||
+                    !image(img.downscaled(512))) return fail("Cannot load recorded edit");
+            }
+            return content;
+        }
         const double size = argNumber(args, "size", 384);
         if (!(size >= 256 && size <= 512) || std::floor(size) != size) return fail("Expected integer size 256..512");
         std::stringstream input(argString(args, "views", "front right three_quarter"));
@@ -1120,6 +1193,18 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
         cam.aspect = 1;
         cam.roll = 0;
         cam.frame(bounds);
+        if (args.contains("center") || args.contains("radius")) {
+            glm::vec3 center;
+            const double radius=argNumber(args,"radius",0);
+            if (!parseVec3(argString(args,"center"),center) || !std::isfinite(glm::length(center)) ||
+                !(radius>=1e-5 && radius<=1e6)) return fail("Supply world center x,y,z and positive radius");
+            cam.frameSphere(center,float(radius));
+        }
+        const auto framing=argString(args,"framing");
+        if (framing=="reuse") {
+            if (!aiLink_->reviewCamera) return fail("Capture framing=start first");
+            cam=*aiLink_->reviewCamera;
+        } else if (framing=="start") aiLink_->reviewCamera=cam;
         while (input >> preset) {
             if (views.size() >= 3) return fail("Choose up to three views");
             bool found = false;
@@ -1141,6 +1226,7 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
             if (!aiRenderView(view, int(size), int(size), img, err)) return fail("Cannot render: " + err);
             if (!image(img)) return fail("Cannot encode PNG");
         }
+        aiLink_->reviewedScene=film::sceneKey(doc_);
         return content;
     }
 
@@ -1247,7 +1333,7 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
         if (args.contains("strength") || !presetSize) a["strength"] = argNumber(args, "strength", 0.5);
         if (args.contains("brush")) a["brush"] = argString(args, "brush");
         if (args.contains("symmetry")) a["symmetry"] = argString(args, "symmetry");
-        for (const char* key : {"pressure", "pressure_end", "taper", "surface_distance", "visible_only",
+        for (const char* key : {"pressure", "pressure_end", "dynamics", "taper", "surface_distance", "visible_only",
                                 "contact_facing", "facing_angle", "alpha_angle", "curve", "spacing", "seed"})
             if (const auto it = args.find(key); it != args.end()) a[key] = it->second;
         const uint32_t part = activePartInfoId();

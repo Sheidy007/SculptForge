@@ -884,6 +884,7 @@ CommandRegistry::CommandRegistry() {
            false},
           {"strength", T::Number, "Strength 0-1 (default 0.5; a detail preset's own).", false},
           {"pressure", T::Number, "Pen pressure 0-1 (default 1; start pressure if pressure_end is set).", false},
+          {"dynamics", T::String, "2..128 evenly spaced pressure,radiusMultiplier,strength keys along path. Pressure/strength 0..1, radius 0.1..3.", false},
           {"pressure_end", T::Number, "End pressure 0-1; interpolated along the stroke.", false},
           {"taper", T::Number, "Radius at both ends as a fraction of the middle radius (0.1-1, default 1).", false},
           {"surface_distance", T::Bool, "Use connected surface distance rather than through-space distance.", false},
@@ -909,6 +910,13 @@ CommandRegistry::CommandRegistry() {
              st.strength = float(argNumber(a, "strength", detail ? detail->strength : 0.5));
              st.pressure = float(argNumber(a, "pressure", 1.0));
              st.pressureEnd = float(argNumber(a, "pressure_end", -1.0));
+             if (a.contains("dynamics")) {
+                 if (!parsePathPoints(argString(a,"dynamics"),st.dynamics,err) || st.dynamics.size()<2 || st.dynamics.size()>128)
+                     return {false,"Expected 2..128 pressure,radiusMultiplier,strength keys"};
+                 for (const auto& v:st.dynamics)
+                     if (!(v.x>=0 && v.x<=1 && v.y>=0.1f && v.y<=3 && v.z>=0 && v.z<=1))
+                         return {false,"Invalid dynamics range"};
+             }
              st.taper = float(argNumber(a, "taper", 1.0));
              st.surfaceDistance = argBool(a, "surface_distance", false);
              st.visibleOnly = argBool(a, "visible_only", false);

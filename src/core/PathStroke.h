@@ -22,6 +22,7 @@ struct PathStroke {
     float radius = 0.0f;   // world units; <= 0: 4% of the mesh's bounding box diagonal
     float strength = 0.5f; // 0..1
     float pressure = 1.0f; // pen pressure, 0..1 (at the start of the path when pressureEnd is set)
+    std::vector<glm::vec3> dynamics; // pressure, radius multiplier, strength
     float pressureEnd = -1.0f; // >= 0: the pressure eases linearly from `pressure` to this along the path (a pen stroke)
     float taper = 1.0f; // radius at the two ends / middle radius, ordinary brush dabs
     bool invert = false;

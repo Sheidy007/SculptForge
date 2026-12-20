@@ -7,6 +7,7 @@
 // Right-click a stroke to re-tune its strength. Timelapse renders the history as a turntable video. The data
 // side is core/Timeline.h; Help > Benchmark (proof mode) is in ProofMode.cpp.
 #include "app/App.h"
+#include "app/ProjectFilm.h"
 #include "ai/OsVideoEncoder.h"
 #include "ai/SplatTrainer.h"
 #include "ai/VideoEncoder.h"
@@ -104,6 +105,9 @@ struct TimelineUiState {
     bool failureOpen = false;
     // Timelapse dialog
     bool timelapseDialog = false;
+    bool filmAll = false;
+    int filmSeconds = 15, filmSpeed = 8;
+    std::string filmResult;
     int timelapseRes = 0; // 0 = 1080p, 1 = 4K
     float timelapseSeconds = 20.0f;
     char timelapsePath[1024] = "";
@@ -592,6 +596,39 @@ int App::runTimelapseCli() {
     return lastCommandOk_ ? 0 : 1;
 }
 
+void App::recordProjectFrame() {
+    if (!ai::localBridgeAvailable() || uiConfigDeterministic_ || solverBusy() || commandRunning() ||
+        doc_.sculptor.strokeActive() || strokeFinishing_ || !dabQueue_.empty() || timelapseBusy()) return;
+    auto& rec = film::recording;
+#ifdef __ANDROID__
+    const char* files=SDL_GetAndroidInternalStoragePath();
+    if (!files) return;
+    const auto root=fsPathOf(files);
+#else
+    const auto root=fsPathOf(configDir_);
+#endif
+    if (!rec.attach(doc_,root/"ProjectFilms") || rec.paused ||
+        !rec.failure.empty()) return;
+    const auto stamp = film::sceneKey(doc_);
+    if (stamp==rec.last) return;
+    const AABB box = sceneBounds();
+    if (!box.valid() && !rec.count) return;
+    Camera cam=camera_;
+    cam.aspect=1.0f;
+    if (box.valid()) cam.frame(box);
+    RenderSettings settings=renderSettings_;
+    settings.dimInactive=false;
+    settings.showMask=false;
+    settings.stroking=false;
+    settings.motionProxy=false;
+    Image img;
+    std::string error;
+    if (!aiRenderView(cam,film::side,film::side,img,error,&settings) || !rec.append(img,stamp)) {
+        if (rec.failure.empty()) rec.failure=error.empty() ? "Recording failed" : error;
+        status_=rec.failure;
+    }
+}
+
 void App::drawTimelineUi() {
     // What the strip covers this frame (set where it is drawn below); framing keeps the model clear of it.
     timelineTopInset_ = 0.0f;
@@ -606,6 +643,40 @@ void App::drawTimelineUi() {
         loadPrefs(s, configDir_, uiConfigDeterministic_);
         Timeline::saveWithProject = s.saveHistory;
         Timeline::historyDocument = &doc_;
+    }
+    if (ai::localBridgeAvailable()) {
+        auto& rec=film::recording;
+        if (s.timelapseDialog) {
+            s.timelapseDialog=false;
+            ImGui::OpenPopup("###project.movie");
+            s.filmResult=film::gallery(-1,1);
+        }
+        if (ImGui::BeginPopupModal("Project timelapse###project.movie",nullptr,ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::Text("720 x 720   |   %d edits   |   MP4",rec.count);
+            if (ImGui::Checkbox("Pause recording",&rec.paused)) {
+                doc_.projectSettings.set("filmPaused",rec.paused);
+                doc_.modified=true;
+            }
+            if (!rec.failure.empty()) {
+                ImGui::TextWrapped("%s",rec.failure.c_str());
+                if (ImGui::Button("Retry recording")) rec.failure.clear();
+            }
+            ImGui::Checkbox("Keep every recorded frame",&s.filmAll);
+            if (s.filmAll) ImGui::SliderInt("Steps / sec",&s.filmSpeed,1,30);
+            else ImGui::SliderInt("Duration",&s.filmSeconds,1,120,"%d s");
+            if (!s.filmAll && rec.count>s.filmSeconds*30)
+                ImGui::TextUnformatted("Short version samples the full recording.");
+            if (s.filmResult.rfind("running",0)==0) {
+                s.filmResult=film::gallery(-1,1);
+                redrawIn(0.3);
+            } else if (rec.count && ImGui::Button("Save MP4 to Gallery"))
+                s.filmResult=film::gallery(s.filmAll ? 0 : s.filmSeconds,s.filmSpeed);
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+300*uiScale_);
+            ImGui::TextUnformatted(s.filmResult.c_str());
+            ImGui::PopTextWrapPos();
+            if (ImGui::Button(tr("Close"))) ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
     }
     if (proof_) drawProofUi();
     if (take_) drawTakeHud(); // (BenchTake.cpp)

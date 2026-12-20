@@ -179,6 +179,11 @@ TEST(reference_agent_calibration_and_brush_controls) {
     CHECK(reg.execute(doc, "reference_add", {{"path", path}, {"mode", std::string("scene")},
                                            {"plane", std::string("front")}, {"scene_height", 2.5}}).ok);
     CHECK(reg.execute(doc, "reference_list").message.find("front") != std::string::npos);
+    Args landmarks{{"index",0.0},{"u",0.5},{"v",0.5},{"u2",0.5},{"v2",1.0},{"distance",1.0},{"x",0.0},{"y",0.0},{"z",-1.0}};
+    CHECK(reg.execute(doc,"reference_calibrate",landmarks).ok);
+    CHECK(doc.references[0].sceneHeight==2.0f && doc.references[0].origin.z==-1.0f);
+    landmarks["v2"]=0.5;
+    CHECK(!reg.execute(doc,"reference_calibrate",landmarks).ok);
     const auto before = doc.mesh.positions;
     const auto revision = doc.undo.revision();
     Args a{{"points", std::string("-0.3,0,1 0.3,0,1")}, {"brush", std::string("Standard")},
@@ -189,6 +194,13 @@ TEST(reference_agent_calibration_and_brush_controls) {
     CHECK(doc.undo.revision() != revision);
     CHECK(doc.undo.undo(doc.mesh, doc.bvh));
     CHECK(doc.mesh.positions == before);
+    a["dynamics"]=std::string("0.2,0.5,0.4 1,1,0.9 0.3,0.4,0.5");
+    CHECK(reg.execute(doc,"stroke",a).ok);
+    CHECK(doc.mesh.positions!=before);
+    CHECK(doc.undo.undo(doc.mesh,doc.bvh));
+    a["dynamics"]=std::string("1,1,1 1,-1,1");
+    CHECK(!reg.execute(doc,"stroke",a).ok);
+    a.erase("dynamics");
     a["taper"] = 0.0;
     CHECK(!reg.execute(doc, "stroke", a).ok);
     CHECK(doc.mesh.positions == before);

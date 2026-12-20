@@ -2,7 +2,7 @@ name: Android MCP
 on:
   workflow_dispatch:
   push:
-    branches: [android-mcp-bridge]
+    branches: [android-mcp-bridge, ai-sculpt-session]
 permissions:
   contents: read
 concurrency:
@@ -17,6 +17,8 @@ jobs:
       - name: Validate scripts, manifest and signing certificate
         shell: bash
         run: |
+          javac -d "$RUNNER_TEMP" android/app/src/main/java/org/sculptforge/app/FilmTiming.java android/tests/FilmTimingTest.java
+          java -cp "$RUNNER_TEMP" org.sculptforge.app.FilmTimingTest
           bash -n scripts/android-build.sh
           bash -n signing/verify-local-test-cert.sh
           bash signing/verify-local-test-cert.sh --self-test
@@ -61,7 +63,7 @@ jobs:
         if: always() && !cancelled()
         run: ccache -s
       - name: Run targeted tests
-        run: build-mcp-tests/sculptforge_bridge_tests ai_switch_local_bridge_default agent_context_and_part_id texture_project_reference reference_agent_calibration_and_brush_controls ai_link_policy ai_link_authorized_local_without_approval ai_link_local_workspace_policy ai_switch_local_live_without_http
+        run: build-mcp-tests/sculptforge_bridge_tests project_film_round_trip ai_switch_local_bridge_default agent_context_and_part_id texture_project_reference reference_agent_calibration_and_brush_controls ai_link_policy ai_link_authorized_local_without_approval ai_link_local_workspace_policy ai_switch_local_live_without_http
   apk:
     needs: preflight
     runs-on: ubuntu-24.04
