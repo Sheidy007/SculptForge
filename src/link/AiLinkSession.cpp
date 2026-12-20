@@ -334,6 +334,13 @@ AiLinkSession::Step AiLinkSession::handle(const std::string& line, double now) {
         return s;
     }
     s.call.id = id;
+    if (msg["params"].has("expected_version")) {
+        s.call.expectedVersion=msg["params"]["expected_version"].asString();
+        if (s.call.expectedVersion.empty() || s.call.expectedVersion.size()>100) {
+            s.reply=errorReply(id,-32602,"Invalid expected_version");
+            return reject(std::move(s));
+        }
+    }
     if (msg["params"].has("expected_part_id")) {
         const double part = msg["params"]["expected_part_id"].asNumber(-1);
         if (!(part >= 1 && part <= UINT32_MAX) || double(uint32_t(part)) != part) {
@@ -373,19 +380,20 @@ std::string AiLinkSession::listReply(const Json& id, Json tools) {
     return r.dump();
 }
 
-std::string AiLinkSession::resultReply(const Json& id, bool ok, const std::string& text) {
+std::string AiLinkSession::resultReply(const Json& id, bool ok, const std::string& text, Json data) {
     Json t = Json::object();
     t.set("type", "text");
     t.set("text", text);
     Json content = Json::array();
     content.push(std::move(t));
-    return contentReply(id, std::move(content), !ok);
+    return contentReply(id, std::move(content), !ok, std::move(data));
 }
 
-std::string AiLinkSession::contentReply(const Json& id, Json content, bool isError) {
+std::string AiLinkSession::contentReply(const Json& id, Json content, bool isError, Json data) {
     Json result = Json::object();
     result.set("content", std::move(content));
     result.set("isError", isError);
+    if(data.isObject())result.set("structuredContent",std::move(data));
     Json r = Json::object();
     r.set("jsonrpc", "2.0");
     r.set("id", id);

@@ -63,7 +63,7 @@ jobs:
         if: always() && !cancelled()
         run: ccache -s
       - name: Run targeted tests
-        run: build-mcp-tests/sculptforge_bridge_tests project_film_round_trip ai_switch_local_bridge_default agent_context_and_part_id texture_project_reference reference_agent_calibration_and_brush_controls ai_link_policy ai_link_authorized_local_without_approval ai_link_local_workspace_policy ai_switch_local_live_without_http
+        run: build-mcp-tests/sculptforge_bridge_tests sculpt_review_forms project_film_round_trip ai_switch_local_bridge_default agent_context_and_part_id texture_project_reference reference_agent_calibration_and_brush_controls ai_link_policy ai_link_authorized_local_without_approval ai_link_local_workspace_policy ai_switch_local_live_without_http
   apk:
     needs: preflight
     runs-on: ubuntu-24.04

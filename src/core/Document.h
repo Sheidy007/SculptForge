@@ -237,6 +237,7 @@ struct Document {
     // reordering and merging Parts is not undoable; it sets
     // `modified`.
     std::vector<Part> parts; // one "Sculpt" Part to start with
+    uint64_t liveEpoch = 0; // runtime only, never reused on load
     Document();
     int activePart = 0;
     int partCount() const { return int(parts.size()); }

@@ -81,6 +81,7 @@ struct AiLinkCall {
     std::string name;
     Args args;
     uint32_t expectedPartId = 0;
+    std::string expectedVersion;
 };
 
 class AiLinkSession {
@@ -126,8 +127,8 @@ public:
     AiLinkPolicy policy;
 
     static std::string listReply(const Json& id, Json tools);
-    static std::string resultReply(const Json& id, bool ok, const std::string& text);
-    static std::string contentReply(const Json& id, Json content, bool isError);
+    static std::string resultReply(const Json& id, bool ok, const std::string& text, Json data = Json());
+    static std::string contentReply(const Json& id, Json content, bool isError, Json data = Json());
     static std::string errorReply(const Json& id, int code, const std::string& message);
     static std::string declinedReply(const Json& id, const std::string& name);
 

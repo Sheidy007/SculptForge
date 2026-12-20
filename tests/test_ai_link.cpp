@@ -34,6 +34,7 @@
 #include <unistd.h>
 #endif
 
+#include "core/SculptReview.h"
 using namespace sf;
 using namespace sf::link;
 
@@ -848,6 +849,31 @@ TEST(project_film_round_trip) {
     CHECK(reopened.id!=id && reopened.count==0);
     CHECK(restored.projectSettings["sculptPlan"].isNull());
     std::filesystem::remove_all(root);
+}
+
+TEST(sculpt_review_forms) {
+    CommandRegistry reg;
+    Document d;
+    CHECK(reg.execute(d,"new_sphere",{}).ok);
+    review::State state;
+    CHECK(state.sync(d));
+    auto first=state.token();
+    state.record({"front"});state.record({"front"});
+    CHECK(!state.complete());
+    state.record(review::required);
+    CHECK(state.complete() && !state.ticket.empty() && !state.sync(d));
+    CHECK(!reg.execute(d,"sculpt_loft",{{"rings",std::string("0,0,0,1,1,0|0,0,0,1,1,0")}}).ok);
+    CHECK(reg.execute(d,"sculpt_loft",{{"rings",std::string("0,0,0,1,1,0|0,0,1,0.8,0.7,10")}}).ok);
+    CHECK(d.mesh.triangleCount()==192 && d.mesh.positions.size()==98);
+    CHECK(state.sync(d)&&state.token()!=first&&!state.complete());
+    CHECK(reg.execute(d,"sculpt_move",{{"center",std::string("1,0,0")},{"delta",std::string("0.1,0,0")},{"normal",std::string("1,0,0")},{"radius",0.5},{"depth",0.5}}).ok);
+    CHECK(d.mesh.positions[0].x>1.09f);
+    CHECK(undoOnce(d) && d.mesh.positions[0].x==1.f);
+    CHECK(!reg.execute(d,"sculpt_merge_copy",{{"ids",std::string("1")},{"flatten",true}}).ok);
+    auto ids=std::to_string(d.parts[0].id)+" "+std::to_string(d.parts[1].id);
+    CHECK(reg.execute(d,"sculpt_merge_copy",{{"ids",ids},{"flatten",true}}).ok);
+    CHECK(d.partCount()==3 && !d.parts[0].visible && !d.parts[1].visible);
+    CHECK(undoOnce(d) && d.partCount()==2 && d.parts[0].visible && d.parts[1].visible);
 }
 
 TEST(agent_context_and_part_id) {
