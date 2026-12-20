@@ -1471,9 +1471,10 @@ int App::run() {
             // With nonblocking pause SDL may detach EGL without forwarding
             // DID_ENTER_BACKGROUND. Check after pumping events, before GL work.
             // The borrowed pbuffer is always unbound before the next pump.
+            // SDL_WINDOW_HIDDEN is intentional until revealMainWindow()
+            // after the first frame. Only a detached EGL target means pause.
             inBackground_ = eglGetCurrentContext() == EGL_NO_CONTEXT ||
-                            eglGetCurrentSurface(EGL_DRAW) == EGL_NO_SURFACE ||
-                            (SDL_GetWindowFlags(window_) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED));
+                            eglGetCurrentSurface(EGL_DRAW) == EGL_NO_SURFACE;
             if (!inBackground_) offscreen.remember();
             else {
                 // Keep serving the authorized local session only. No phone input,
