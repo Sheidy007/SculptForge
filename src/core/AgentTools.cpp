@@ -269,10 +269,21 @@ void registerAgentTools(CommandRegistry& reg) {
                      for (int k = 0; k < 4; ++k)
                          axes.push(forms::vectorJson(glm::vec3(p.transform[k])));
                      item.set("local_to_world", axes);
-                     item.set("layers", int(doc.partMesh(i).layers.size()));
+                     const auto& mesh = doc.partMesh(i);
+                     item.set("layers", int(mesh.layers.size()));
+                     Json risks = Json::array();
+                     if (mesh.hasUvs()) risks.push("UV");
+                     if (mesh.texture) risks.push("texture");
+                     if (!mesh.mask.empty()) risks.push("mask");
+                     if (mesh.multires) risks.push("levels");
+                     if (!mesh.layers.empty()) risks.push("layers");
+                     if (!mesh.tube.points.empty()) risks.push("guide");
+                     if (doc.projectSettings["surfacePins"][std::to_string(p.id)].size()) risks.push("pins");
+                     if (risks.size()) item.set("topology_risks", risks);
                      auto c = doc.projectSettings["sculptCards"][std::to_string(p.id)];
                      if (c["name"].asString() == p.name) {
                          item.set("role", c["role"]);
+                         if (c["protect"].asBool()) item.set("protected", true);
                          item.set("parent_id", c["parent_id"]);
                      }
                      item.set("triangles", double(doc.partMesh(i).triangleCount()));

@@ -47,13 +47,14 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
-#include <filesystem>
-#include <limits>
 #include <deque>
+#include <filesystem>
+#include <future>
+#include <limits>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <sstream>
-#include <mutex>
 #include <thread>
 #include <utility>
 
@@ -153,6 +154,8 @@ std::string degrees(float radians) {
 // State: the listener thread and what the main thread is doing with the connection
 // ---------------------------------------------------------------------------
 
+CommandResult runProjectionSnapshot(Document&, const Args&);
+
 struct App::AiLinkState {
     std::optional<Camera> reviewCamera;
     std::string reviewedScene;
@@ -169,6 +172,7 @@ struct App::AiLinkState {
     std::string pickId, pickPoint, pickNormal;
     double pickTriangle = -1;
     std::map<std::string, Image> neutralTiles;
+    int oldFrame = -1;
     void note(Document& d, const Json& id, const std::string& tool, bool ok, int64_t ms, int strokes = 0) {
         if (!d.projectSettings["sculptPlan"].isObject()) return;
         Json event = Json::object(), events = Json::array();
@@ -184,6 +188,9 @@ struct App::AiLinkState {
         event.set("strokes", strokes);
         event.set("time", double(std::chrono::system_clock::to_time_t(std::chrono::system_clock::now())));
         event.set("frame_count", film::recording.count);
+        event.set("intent", d.projectSettings["sculptBrief"]["next"]);
+        if (oldFrame >= 0) event.set("frame_before", oldFrame);
+        oldFrame = film::recording.count;
         if (review.trial) event.set("trial", review.trial->id);
         const auto& old = d.projectSettings["sculptLog"];
         for (size_t i = old.size() > 63 ? old.size() - 63 : 0; i < old.size(); ++i)
@@ -200,7 +207,12 @@ struct App::AiLinkState {
             neutralTiles.clear();
             neutralCamera.reset();
             reviewedScene.clear();
-            if (epoch != review.epoch) reviewCamera.reset();
+            if (epoch != review.epoch) {
+                reviewCamera.reset();
+                oldFrame = -1;
+                priorImage = {};
+                priorId.clear();
+            }
         }
         return review.status();
     }
@@ -261,6 +273,14 @@ struct App::AiLinkState {
         std::chrono::steady_clock::time_point start;
     };
     std::optional<Running> running;
+    struct ProjectionResult {
+        CommandResult status;
+        std::shared_ptr<PaintTexture> texture;
+    };
+    std::future<ProjectionResult> projection;
+    std::string projectionVersion;
+    Image priorImage;
+    std::string priorId, priorView;
     struct Sequence {
         Json id;
         std::vector<Args> strokes;
@@ -470,6 +490,8 @@ void App::pollAiLink() {
     for (auto& e : events) {
         if (e.kind == AiLinkState::Event::Kind::Connected) {
             s.reviewCamera.reset();
+            s.priorImage = {};
+            s.priorId.clear();
             s.review.clear();
             s.frames.clear();
             s.neutralTiles.clear();
@@ -535,12 +557,51 @@ void App::pollAiLink() {
         aiLinkDisconnect(tr("AI connection request timed out"));
         return;
     }
+    if (s.projection.valid()) {
+        if (commandRunning() || s.projection.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+            redrawIn(.05);
+            return;
+        }
+        // The detached snapshot can finish after disconnect. Never publish it to another session.
+        try {
+            auto result = s.projection.get();
+            if (s.running) {
+                auto& r = *s.running;
+                s.snapshot(doc_);
+                if (s.review.token() != s.projectionVersion || activePartInfoId() != r.part || commandRunning() ||
+                    doc_.sculptor.strokeActive() || doc_.undo.revision() != r.revision ||
+                    !policyAllowsTool(commands_.find(r.call.name), r.call.name) ||
+                    (audit::required() && !audit::writable()))
+                    result.status = {false, "Scene changed during projection. Snapshot discarded."};
+                if (result.status.ok) {
+                    UndoRecord undo;
+                    undo.label = "AI: Project reference";
+                    undo.texture = std::make_unique<TextureStackUndo>();
+                    undo.texture->texture = doc_.mesh.texture;
+                    undo.texture->paintToTexture = doc_.mesh.paintToTexture;
+                    doc_.undo.push(std::move(undo));
+                    doc_.mesh.texture = std::move(result.texture);
+                    doc_.mesh.paintToTexture = true;
+                    doc_.mesh.facesDirty = true;
+                    doc_.modified = true;
+                }
+                status_ = result.status.message;
+                lastCommandOk_ = result.status.ok;
+                s.note(doc_, r.call.id, r.call.name, lastCommandOk_,
+                       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - r.start)
+                           .count());
+            }
+        } catch (...) {
+            lastCommandOk_ = false;
+            status_ = "Projection failed. Check memory and refresh status.";
+        }
+    }
     if (s.running && !commandRunning()) { // its worker is done: the reply goes out now
         const AiLinkState::Running r = std::move(*s.running);
         s.running.reset();
         CommandResult done{lastCommandOk_, status_};
-        takeCommandResult(done);
-        labelAiUndo(r.part, r.undoCount, r.revision);
+        if (r.call.name != "texture_views" && r.call.name != "texture_project") takeCommandResult(done);
+        if (done.ok) labelAiUndo(r.part, r.undoCount, r.revision);
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - r.start).count();
         auditLive(s.session->client(), r.call.name, r.call.args, done.ok, done.message, int64_t(ms));
         s.activity = activityLabel(r.call);
@@ -752,11 +813,11 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
         s.send(link::AiLinkSession::resultReply(call.id, false, why, s.result(doc_, false, elapsedMs())));
     };
     bool strict = doc_.projectSettings["sculptPlan"]["strict"].asBool();
-    const bool read = call.name == "reference_compare" || call.name == "sculpt_context" ||
-                      call.name == "viewport_multiview" || call.name == "frame_pick" || call.name == "surface_pick" ||
-                      call.name == "sculpt_sections" || call.name == "mesh_check" || call.name == "asset_check" ||
-                      call.name == "uv_sheet" || call.name == "uv_info" || call.name == "skeleton_info" ||
-                      call.name == "scene_overview" || call.name == "sculpt_checkpoint";
+    const bool read = call.name == "surface_contact" || call.name == "reference_compare" ||
+                      call.name == "sculpt_context" || call.name == "viewport_multiview" || call.name == "frame_pick" ||
+                      call.name == "surface_pick" || call.name == "sculpt_sections" || call.name == "mesh_check" ||
+                      call.name == "asset_check" || call.name == "uv_sheet" || call.name == "uv_info" ||
+                      call.name == "skeleton_info" || call.name == "scene_overview" || call.name == "sculpt_checkpoint";
     if ((!call.expectedVersion.empty() && call.expectedVersion != s.review.token()) ||
         (strict && !read && call.name != "project_timelapse" && call.expectedVersion.empty())) {
         deny("stale_version: refresh sculpt_status and review before editing");
@@ -770,6 +831,50 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
         (call.expectedVersion.empty() || !call.expectedPartId)) {
         deny("Supply expected_version and expected_part_id from sculpt_status");
         return;
+    }
+    if (strict && !read) {
+        const auto& c = doc_.projectSettings["sculptCards"][std::to_string(activePartInfoId())];
+        double depth = c["depth_limit"].asNumber();
+        if (call.name == "sculpt_move" && depth > 0 && argNumber(call.args, "depth", 0) > depth) {
+            deny("Move exceeds Part depth_limit");
+            return;
+        }
+        static const std::set<std::string> destructive{"remesh",
+                                                       "qremesh",
+                                                       "subdivide",
+                                                       "part_bisect",
+                                                       "part_detach",
+                                                       "part_delete",
+                                                       "mesh_fix",
+                                                       "part_boolean",
+                                                       "part_merge_down",
+                                                       "part_merge_visible",
+                                                       "sculpt_merge_copy",
+                                                       "make_boolean_mesh",
+                                                       "part_join_copy"};
+        if (destructive.count(call.name)) {
+            bool assembly =
+                call.name.starts_with("part_") || call.name == "sculpt_merge_copy" || call.name == "make_boolean_mesh";
+            for (const auto& p : doc_.parts) {
+                if (p.id != activePartInfoId() && !assembly) continue;
+                if (doc_.projectSettings["sculptCards"][std::to_string(p.id)]["protect"].asBool()) {
+                    if (call.name == "part_join_copy" || call.name == "sculpt_merge_copy") {
+                        std::istringstream ids(argString(call.args, "ids"));
+                        uint32_t id;
+                        bool found = false;
+                        while (ids >> id)
+                            if (id == p.id) found = true;
+                        if (!found) continue;
+                    } else if (p.id != activePartInfoId() && call.name != "part_merge_visible" &&
+                               call.name != "make_boolean_mesh" && call.name != "part_merge_down" &&
+                               call.name != "part_delete")
+                        continue;
+                    deny("Protected Part " + std::to_string(p.id) +
+                         ". Inspect sculpt_card and explicitly remove protection first.");
+                    return;
+                }
+            }
+        }
     }
     if (strict && doc_.projectSettings["sculptPlan"]["profile"].asString() == "photo") {
         int stage = int(doc_.projectSettings["sculptPlan"]["stage"].asNumber());
@@ -799,8 +904,10 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
     if (s.review.trial && !read && call.name != "sculpt_trial") {
         auto& trial = *s.review.trial;
         if (trial.base != s.review.token() ||
-            (call.name != "stroke" && call.name != "transform" && call.name != "sculpt_move")) {
-            deny("Only one synchronous stroke, transform or sculpt_move per trial. Resolve trial first.");
+            (call.name != "stroke" && call.name != "transform" && call.name != "sculpt_move" &&
+             call.name != "sculpt_handles" && call.name != "surface_fit" && call.name != "surface_pattern")) {
+            deny("Only one stroke, transform, sculpt_move, sculpt_handles, surface_fit or surface_pattern per trial. "
+                 "Resolve trial first.");
             return;
         }
     }
@@ -886,6 +993,36 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
         effective["center"] = s.pickPoint;
         effective["normal"] = s.pickNormal;
     }
+    if (s.session->authorizedLocal() && (call.name == "texture_views" || call.name == "texture_project")) {
+        size_t copyBytes = doc_.mesh.texture
+                               ? textureColourBytes(std::max(doc_.mesh.texture->width, doc_.mesh.texture->height),
+                                                    int(doc_.mesh.texture->layers.size()) + 3)
+                               : 0;
+        if (!doc_.mesh.hasUvs() || !checkMemory(doc_.mesh.memoryBytes() * 2 + 2 * copyBytes + (192u << 20)).enough) {
+            deny("Projection requires UVs and room for an isolated mesh snapshot");
+            return;
+        }
+        try {
+            auto work = std::make_unique<Document>();
+            work->mesh = doc_.mesh;
+            if (doc_.mesh.texture) work->mesh.texture = cloneTexture(*doc_.mesh.texture);
+            work->bvhDirty = true;
+            work->activePartInfo().transform = doc_.activePartInfo().transform;
+            work->activePartInfo().visible = doc_.activePartInfo().visible;
+            work->references = doc_.references;
+            s.projectionVersion = s.review.token();
+            s.running = AiLinkState::Running{call, part, before, revision, start};
+            s.projection = std::async(std::launch::async, [work = std::move(work), effective]() mutable {
+                auto result = runProjectionSnapshot(*work, effective);
+                return AiLinkState::ProjectionResult{result, work->mesh.texture};
+            });
+            redrawIn(.05);
+        } catch (...) {
+            s.running.reset();
+            deny("Cannot start isolated projection");
+        }
+        return;
+    }
     runCommand(call.name, effective);
     if (lastCommandOk_ && call.name == "sculpt_context") {
         Json context;
@@ -909,6 +1046,43 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
                 context.set("card", card);
             }
             context.set("units", "scene, Y up, front +Z");
+            Json tips = Json::array();
+            auto stage = doc_.projectSettings["sculptPlan"]["stage"].asNumber();
+            if (s.review.trial) {
+                tips.push("viewport_multiview");
+                tips.push("sculpt_trial");
+            } else if (!doc_.activePartInfo().visible) {
+                tips.push("part_visibility");
+                tips.push("part_select");
+            } else if (!stage) {
+                tips.push("sculpt_brief");
+                tips.push("sculpt_stage");
+            } else if (stage == 1) {
+                tips.push(doc_.references.empty() ? "reference_add" : "reference_compare");
+                tips.push("reference_calibrate");
+            } else if (stage < 6) {
+                tips.push("frame_pick");
+                tips.push("sculpt_pin");
+                tips.push("sculpt_handles");
+            } else if (stage == 6) {
+                tips.push("mesh_check");
+                tips.push("part_duplicate");
+                tips.push("qremesh");
+            } else if (stage == 7) {
+                tips.push("surface_pattern");
+                tips.push("stroke_sequence");
+            } else if (stage == 8) {
+                tips.push(doc_.mesh.hasUvs() ? "texture_views" : "uv_auto");
+                tips.push("uv_sheet");
+            } else if (stage == 9) {
+                tips.push("skeleton_info");
+                tips.push("skeleton_clip");
+            } else {
+                tips.push("asset_check");
+                tips.push("save_project");
+            }
+            if (doc_.projectSettings["sculptPlan"]["profile"].asString() == "photo" || !stage || s.review.trial)
+                context.set("suggested", tips);
             context.set("next", s.review.trial        ? "sculpt_review, sculpt_trial"
                                 : s.review.complete() ? "sculpt_stage, sculpt_help"
                                                       : "sculpt_review, frame_pick, sculpt_help");
@@ -1251,8 +1425,38 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
                     right[0] = right[1] = right[2] = 235;
             }
             if (visual) {
+                Json markers = Json::array();
+                if (argBool(args, "markers", false)) {
+                    const auto& c = doc_.projectSettings["sculptCards"][std::to_string(activePartInfoId())];
+                    const auto stamp = review::calibration(doc_);
+                    for (auto& pt : c["points"].items()) {
+                        if (pt["source"].asNumber(-1) != index || pt["calibration"].asString() != stamp) continue;
+                        double px = (pt["u"].asNumber() - x0) / span, py = (pt["v"].asNumber() - y0) / span;
+                        if (!(px >= 0 && px < 1 && py >= 0 && py < 1)) continue;
+                        int x = int(px * w), y = int(py * h);
+                        Json m = Json::object();
+                        m.set("label", pt["label"]);
+                        m.set("side", pt["side"]);
+                        m.set("x", x);
+                        m.set("y", y);
+                        markers.push(m);
+                        for (int dx = -5; dx <= 5; dx++)
+                            for (int dy = -5; dy <= 5; dy++) {
+                                if ((dx && dy) || (!dx && !dy) || x + dx < 0 || x + dx >= w || y + dy < 0 ||
+                                    y + dy >= h)
+                                    continue;
+                                for (int panel : {0, 2}) {
+                                    auto dst = out.rgba.data() + 4 * ((y + dy) * out.width + x + dx + panel * w);
+                                    dst[0] = 0;
+                                    dst[1] = 225;
+                                    dst[2] = 240;
+                                }
+                            }
+                    }
+                }
                 if (!image(out)) return fail("Cannot encode comparison");
                 Json report = Json::object();
+                if (markers.size()) report.set("markers", markers);
                 report.set("columns", "reference | clay | overlay");
                 report.set("index", index);
                 report.set("u0", x0);
@@ -1644,6 +1848,7 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
             return fail("Choose accept, reject or abandon");
         if (film::recording.id == doc_.projectSettings["filmId"].asString())
             film::recording.finishTrial(action == "accept");
+        aiLink_->note(doc_, Json(trial->id), "trial_" + action, true, 0);
         trial.reset();
         text(action);
         return content;
@@ -1770,7 +1975,7 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
             }
             return content;
         }
-        const double size = argNumber(args, "size", 384);
+        double size = argNumber(args, "size", 384);
         if (!(size >= 256 && size <= 1536) || std::floor(size) != size) return fail("Expected integer size 256..1536");
         std::stringstream input(argString(args, "views", "front right three_quarter"));
         std::string preset, order;
@@ -1798,7 +2003,10 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
         } else if (framing=="start") aiLink_->reviewCamera=cam;
         const bool neutral = argBool(args, "neutral", false);
         const bool sheet = argBool(args, "sheet", false);
-        const bool full = neutral && !args.contains("center") && !args.contains("radius") && framing.empty();
+        const bool delta = args.contains("base_frame");
+        if (delta && (sheet || !framing.empty()))
+            return fail("Delta requires a single preview without sheet or framing");
+        const bool full = !delta && neutral && !args.contains("center") && !args.contains("radius") && framing.empty();
         if (full) {
             if (!aiLink_->neutralCamera) {
                 cam.frameSphere(bounds.center(), glm::length(bounds.extent()) * .55f);
@@ -1826,8 +2034,16 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
         }
         if (views.empty()) return fail("Choose at least one view");
         if (size > 512 && views.size() != 1) return fail("Choose a single view above 512 px");
-        if (size > 512 && !checkMemory(size_t(size * size * 64)).enough)
-            return fail("Insufficient memory for detailed view");
+        if (delta && (views.size() != 1 || size > 512)) return fail("Delta supports one 256..512 view");
+        double requestedSize = size;
+        if (!checkMemory(size_t(size * size * 64) + (16u << 20)).enough) {
+            aiLink_->neutralTiles.clear();
+            aiLink_->priorImage = {};
+            if (!argBool(args, "adaptive", false)) return fail("Insufficient memory. Try adaptive=true");
+            while (size > 256 && !checkMemory(size_t(size * size * 64)).enough)
+                size = std::max(256., std::floor(size / 2));
+            if (!checkMemory(size_t(size * size * 64)).enough) return fail("Not enough memory for a thumbnail");
+        }
         if (aiLink_->frames.size() + views.size() > 48) aiLink_->frames.clear();
         auto began = std::chrono::steady_clock::now();
         int64_t renderUs = 0;
@@ -1862,17 +2078,36 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
             renderUs +=
                 std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started)
                     .count();
-            if (sheet) {
+            const auto id = film::newId();
+            Json entry = Json::object();
+            if (delta) {
+                auto& state = *aiLink_;
+                int x = 0, y = 0;
+                Image tile;
+                std::string base = argString(args, "base_frame");
+                std::string view = labels[i] + (neutral ? ":clay" : ":color");
+                if (!base.empty() && base == state.priorId && view == state.priorView &&
+                    review::changedRegion(state.priorImage, img, tile, x, y)) {
+                    if (!image(tile)) return fail("Cannot encode changed region");
+                    entry.set("base_frame", base);
+                    entry.set("crop_x", x);
+                    entry.set("crop_y", y);
+                    entry.set("crop_width", tile.width);
+                    entry.set("crop_height", tile.height);
+                } else if (!image(img))
+                    return fail("Cannot encode preview");
+                state.priorImage = std::move(img);
+                state.priorView = view;
+                state.priorId = id;
+            } else if (sheet) {
                 for (int y = 0; y < img.height; ++y)
                     std::memcpy(grid.rgba.data() + 4 * (grid.width * y + i * img.width),
                                 img.rgba.data() + 4 * img.width * y, 4 * img.width);
             } else if (!image(img))
                 return fail("Cannot encode PNG");
-            const auto id = film::newId();
             auto& frames = aiLink_->frames;
 
             frames.emplace(id, AiLinkState::Frame{views[i], int(size), aiLink_->review.token(), neutral});
-            Json entry = Json::object();
             entry.set("frame_id", id);
             entry.set("view", labels[i]);
             entry.set("size", size);
@@ -1888,6 +2123,8 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
         if (sheet && !image(grid)) return fail("Cannot encode sheet");
         if (full) aiLink_->review.record(directions);
         Json reply = aiLink_->review.status();
+        if (size != requestedSize) reply.set("requested_size", requestedSize);
+        if (delta) reply.set("preview_only", true);
         reply.set("cache_hits", cached);
         reply.set("render_ms", double(renderUs) / 1000);
         reply.set("pack_ms",
@@ -1896,7 +2133,7 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
         reply.set("frames", manifest);
         reply.set("neutral", neutral);
         text(reply.dump());
-        aiLink_->reviewedScene=film::sceneKey(doc_);
+        if (!delta) aiLink_->reviewedScene = film::sceneKey(doc_);
         return content;
     }
 

@@ -411,7 +411,7 @@ std::vector<std::string> mcpCategories(std::string_view name, const std::vector<
                       name.ends_with("_list") || name == "brush_library" || name == "viewport_image" ||
                       name == "view_turntable" || name == "view_set" || name == "view_closeup" ||
                       name == "sculpt_context" || name == "viewport_multiview" || name == "frame_pick" ||
-                      name == "surface_pick" || name == "sculpt_sections";
+                      name == "surface_pick" || name == "surface_contact" || name == "sculpt_sections";
     if (c.empty()) c.push_back(info ? "info" : "edit");
     return c;
 }

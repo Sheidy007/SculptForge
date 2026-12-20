@@ -807,6 +807,10 @@ Json mcpLiveTools() {
         "Inspect 1..3 square orthographic PNGs at the same scale without moving the user's camera.",
         {{"neutral", schemaProp("boolean", "Clay without masks or paint; required for strict review.")},
          {"sheet", schemaProp("boolean", "One horizontal PNG with up to three tiles.")},
+         {"adaptive", schemaProp("boolean", "Allow lower resolution under memory pressure.")},
+         {"base_frame",
+          schemaProp("string", "Single preview only. Empty for full base, then pass previous frame_id to receive an "
+                               "exact changed crop in full frame pixel coordinates. No inspection credit.")},
          {"if_version", schemaProp("string", "Skip unchanged preview for identical settings; no inspection credit.")},
          {"recent", schemaProp("number", "Android: last 1..3 recorded edits instead of camera presets.")},
          {"center", schemaProp("string", "World x,y,z for a close-up with radius.")},
@@ -837,6 +841,7 @@ Json mcpLiveTools() {
         "reference_compare", "Visual board: calibrated photo, clay, overlay. No scores by default or in strict mode.",
         {{"visual",
           schemaProp("boolean", "Default true. False enables legacy silhouette metrics outside strict mode.")},
+         {"markers", schemaProp("boolean", "Draw current calibrated landmark crosses")},
          {"zoom", schemaProp("number", "Crop scale 1..16")},
          {"u", schemaProp("number", "Crop center 0..1 from left")},
          {"v", schemaProp("number", "Crop center 0..1 from top")},

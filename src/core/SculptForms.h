@@ -369,6 +369,9 @@ inline void install(CommandRegistry& reg) {
              "Store active Part role, parent and reference observations. Refresh after recalibration.",
              {{"role", T::String, "Anatomical role", true},
               {"parent_id", T::Number, "Source part", false},
+              {"protect", T::Bool, "Block topology edits and mergers in strict mode", false},
+              {"depth_limit", T::Number, "Maximum local handle depth. Zero clears", false},
+              {"defect", T::String, "Unresolved visual discrepancy", false},
               {"landmarks", T::String, "Source, side, normalized u,v and confidence per observation", false}},
              [](Document& d, const Args& a) -> CommandResult {
                  auto id = argNumber(a, "parent_id", 0);
@@ -379,7 +382,18 @@ inline void install(CommandRegistry& reg) {
                  Json c = d.projectSettings["sculptCards"][std::to_string(d.activePartInfo().id)];
                  if (!c.isObject() || c["name"].asString() != d.activePartInfo().name) c = Json::object();
                  c.set("role", argString(a, "role"));
-                 c.set("parent_id", id);
+                 if (a.contains("parent_id") || !c.has("parent_id")) c.set("parent_id", id);
+                 if (a.contains("protect")) c.set("protect", argBool(a, "protect", false));
+                 if (a.contains("depth_limit")) {
+                     double limit = argNumber(a, "depth_limit", -1);
+                     if (!(limit >= 0 && std::isfinite(limit))) return {false, "Invalid depth limit"};
+                     c.set("depth_limit", limit);
+                 }
+                 if (a.contains("defect")) {
+                     auto defect = argString(a, "defect");
+                     if (defect.size() > 512) return {false, "Keep defect under 512 bytes"};
+                     c.set("defect", defect);
+                 }
                  if (a.contains("landmarks")) {
                      c.set("landmarks", argString(a, "landmarks"));
                      c.set("calibration", review::calibration(d));
@@ -481,6 +495,7 @@ inline void install(CommandRegistry& reg) {
     reg.add({"sculpt_lid",
              "Project local guide radially onto visible active eye. Creates editable ribbon with variable radii.",
              {{"points", T::String, "x,y,z,r | ...", true},
+              {"opening", T::Number, "Signed displacement along local Y, tapers to zero at both ends", false},
               {"lift", T::Number, "Surface offset", false},
               {"thickness", T::Number, "Fraction of width", false},
               {"roll", T::Number, "Degrees", false}},
@@ -496,7 +511,14 @@ inline void install(CommandRegistry& reg) {
                  shape.profile = TubeShape::Profile::Ribbon;
                  shape.thickness = argNumber(a, "thickness", 0.35);
                  shape.roll = argNumber(a, "roll", 0);
+                 double opening = argNumber(a, "opening", 0);
+                 if (!(std::abs(opening) <= glm::length(b.extent()) && shape.thickness > 0 && shape.thickness <= 1 &&
+                       std::isfinite(shape.roll) && std::isfinite(argNumber(a, "lift", 0))))
+                     return {false, "Invalid opening, thickness, roll or lift"};
+                 size_t at = 0;
                  for (auto& p : shape.points) {
+                     float t = float(at++) / float(shape.points.size() - 1);
+                     p.position.y += float(opening) * 4 * t * (1 - t);
                      auto v = p.position - b.center();
                      if (!(glm::length(v) > 1e-6f)) return {false, "Guide at eye center"};
                      v = glm::normalize(v);

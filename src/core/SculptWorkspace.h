@@ -112,6 +112,9 @@ inline CommandResult handles(Document& d, const Args& a) {
                    &h.depth, &extra) != 5 ||
             !(h.radius > 0 && h.depth > 0 && std::isfinite(h.radius + h.depth) && glm::length(h.delta) <= h.radius))
             return {false, "Use 1..16 valid pins, finite positive radii and depth, displacement <= radius"};
+        double limit = d.projectSettings["sculptCards"][key(d)]["depth_limit"].asNumber();
+        if (d.projectSettings["sculptPlan"]["strict"].asBool() && limit > 0 && h.depth > limit)
+            return {false, "Handle exceeds depth_limit"};
         list.push_back(h);
     }
     float weight = src.layerTargetWeight(d.activeLayer);
@@ -343,7 +346,77 @@ inline CommandResult surfaceLayer(Document& d, const Args& a, bool fit) {
     d.activeLayer = layer;
     return {true, "New layer " + std::to_string(layer) + ", vertices " + std::to_string(changed)};
 }
+// Samples along the target's radial directions, intended for convex eyes and sockets.
+inline CommandResult contact(Document& d, const Args& a) {
+    int other = -1;
+    for (int i = 0; i < d.partCount(); i++)
+        if (d.parts[i].id == argNumber(a, "target_id", -1)) other = i;
+    double tolerance = argNumber(a, "tolerance", 0);
+    if (other < 0 || other == d.activePart || !d.parts[other].visible || !d.activePartInfo().visible ||
+        !(tolerance > 0 && std::isfinite(tolerance)))
+        return {false, "Choose another visible convex target and positive world tolerance"};
+    auto& mesh = d.partMesh(other);
+    auto b = mesh.bounds();
+    auto world = d.parts[other].transform;
+    auto local = glm::inverse(world) * d.activePartInfo().transform;
+    if (!b.valid() || !std::isfinite(glm::determinant(local))) return {false, "Invalid bounds or transform"};
+    auto& bvh = d.partBvh(other);
+    int gaps = 0, inside = 0, near = 0, miss = 0;
+    float high = 0, low = 0;
+    glm::vec3 farPoint{}, deepPoint{};
+    const auto& src = d.mesh;
+    for (size_t i = 0; i < src.vertexCount(); i += std::max<size_t>(1, (src.vertexCount() + 4095) / 4096)) {
+        if (src.vertexHidden(i) || src.maskAt(i) >= 1) continue;
+        glm::vec3 p(local * glm::vec4(src.positions[i], 1)), dir = p - b.center();
+        if (!(glm::length(dir) > 1e-9f)) {
+            miss++;
+            continue;
+        }
+        dir = glm::normalize(dir);
+        RayHit h;
+        if (!bvh.raycast(mesh, b.center() + dir * glm::length(b.extent()), -dir, h)) {
+            miss++;
+            continue;
+        }
+        float offset = glm::dot(p - h.position, dir) * glm::length(glm::mat3(world) * dir);
+        auto pos = glm::vec3(world * glm::vec4(p, 1));
+        if (offset > high) {
+            high = offset;
+            farPoint = pos;
+        }
+        if (offset < low) {
+            low = offset;
+            deepPoint = pos;
+        }
+        if (offset > tolerance)
+            gaps++;
+        else if (offset < -tolerance)
+            inside++;
+        else
+            near++;
+    }
+    if (!near && !gaps && !inside) return {false, "No unmasked radial hits"};
+    Json j = Json::object();
+    j.set("near", near);
+    j.set("outside", gaps);
+    j.set("inside", inside);
+    j.set("missed", miss);
+    if (high > tolerance) {
+        j.set("largest_gap", high);
+        j.set("gap_world", vectorJson(farPoint));
+    }
+    if (low < -tolerance) {
+        j.set("deepest", low);
+        j.set("inside_world", vectorJson(deepPoint));
+    }
+    return {true, j.dump()};
+}
 inline void install(CommandRegistry& reg) {
+    reg.add({"surface_contact",
+             "Sample active unmasked vertices against a convex target. Radial distances, not a collision proof. "
+             "Inspect reported locations.",
+             {{"target_id", T::Number, "Visible convex target", true}, {"tolerance", T::Number, "World units", true}},
+             contact});
     reg.add({"surface_fit",
              "Fit along both normal directions to a visible target. Local distances. New editable layer.",
              {{"target_id", T::Number, "Other Part ID", true},

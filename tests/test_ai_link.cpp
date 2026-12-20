@@ -1139,3 +1139,39 @@ TEST(sculpt_review_forms_workspace) {
     CHECK(reg.execute(d, "texture_views", {{"indices", std::string("0 1")}}).ok);
     CHECK(d.mesh.texture != nullptr);
 }
+
+TEST(sculpt_review_forms_patch_contact) {
+    Image a, b, tile;
+    a.width = a.height = 96;
+    a.rgba.assign(96 * 96 * 4, 255);
+    b = a;
+    int x = 0, y = 0;
+    CHECK(!review::changedRegion(a, b, tile, x, y));
+    b.rgba[4 * (47 * 96 + 40)] = 10;
+    CHECK(review::changedRegion(a, b, tile, x, y));
+    CHECK(x == 28 && y == 35 && tile.width == 25 && tile.height == 25);
+    CHECK(tile.rgba[4 * (12 * 25 + 12)] == 10);
+    b.rgba.front() = 0;
+    b.rgba.back() = 0;
+    CHECK(!review::changedRegion(a, b, tile, x, y));
+    CommandRegistry reg;
+    Document d;
+    CHECK(reg.execute(d, "new_sphere", {{"subdivisions", 3.}}).ok);
+    auto target = d.activePartInfo().id;
+    CHECK(reg.execute(d, "part_duplicate", {}).ok);
+    CHECK(reg.execute(d, "sculpt_card",
+                      {{"role", std::string("cover")}, {"parent_id", double(target)}, {"protect", true}})
+              .ok);
+    CHECK(reg.execute(d, "sculpt_card", {{"role", std::string("cover")}, {"defect", std::string("fit")}}).ok);
+    CHECK(d.projectSettings["sculptCards"][workspace::key(d)]["parent_id"].asNumber() == target);
+    d.activePartInfo().transform = glm::scale(glm::mat4(1.f), glm::vec3(.9f));
+    Args contact{{"target_id", double(target)}, {"tolerance", .02}};
+    auto info = reg.execute(d, "surface_contact", contact);
+    CHECK(info.ok && info.message.find("inside_world") != std::string::npos);
+    d.mesh.mask.assign(d.mesh.vertexCount(), 0);
+    d.mesh.mask[0] = 1;
+    auto fixed = d.mesh.positions[0];
+    CHECK(reg.execute(d, "surface_fit", {{"target_id", double(target)}, {"amount", 1.}, {"scale", .2}}).ok);
+    CHECK(d.mesh.positions[0] == fixed && glm::length(d.mesh.positions[1]) > 1.1f);
+    CHECK(reg.execute(d, "surface_contact", contact).message.find("inside_world") == std::string::npos);
+}

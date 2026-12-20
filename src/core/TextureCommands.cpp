@@ -102,11 +102,14 @@ CommandResult projectTexture(Document& doc, const Args& a) {
     const int size = parseTextureSize(argString(a, "size", "1024"));
     if (!existing && (!size || size > 4096)) return {false, "Projection size must be 1k, 2k or 4k"};
     const int w = existing ? m.texture->width : size, h = existing ? m.texture->height : size;
-#ifdef __ANDROID__
-    constexpr int maxSide = 2048; // bounded synchronous work and memory on a phone
-#else
     constexpr int maxSide = 4096;
-#endif
+    if (w > 2048 || h > 2048) {
+        const size_t needed =
+            textureColourBytes(4096, 8 + (existing ? int(m.texture->layers.size()) : 0)) + (256u << 20);
+        if (!availableMemoryBytes() || !checkMemory(needed).enough)
+            return {false, "4K projection needs more free memory. Use 2K or release unused textures."};
+    }
+    doc.syncBvh();
     if (w > maxSide || h > maxSide)
         return {false, "Texture is too large for this projection; use a smaller texture"};
     if (const std::string why = textureSizeProblem(std::max(w, h), existing ? int(m.texture->layers.size()) + 1 : 1);
@@ -272,6 +275,8 @@ CommandResult projectTexture(Document& doc, const Args& a) {
 
 
 } // namespace
+
+CommandResult runProjectionSnapshot(Document& d, const Args& a) { return projectTexture(d, a); }
 
 CommandResult textureLayerCommand(Document& doc, const std::string& verb, const Args& a) {
     Mesh& m = doc.mesh;
@@ -550,7 +555,7 @@ void registerTextureCommands(CommandRegistry& reg) {
     reg.add({"texture_views",
              "Bake calibrated scene images to a new UV layer with masks, self-occlusion and view-angle blending.",
              {{"indices", T::String, "Space-separated reference indices (1..3)", true},
-              {"size", T::String, "New texture size, 1024 or 2048 on Android", false},
+              {"size", T::String, "1024, 2048 or 4096 with available memory", false},
               {"layer", T::String, "Layer name", false},
               {"opacity", T::Number, "Opacity >0..1", false}},
              projectTexture});
@@ -560,12 +565,15 @@ void registerTextureCommands(CommandRegistry& reg) {
              "Does not deform the mesh. Requires non-overlapping UVs (uv_auto). The source should be a tightly "
              "framed flat render matching the selected local-space view; other Parts do not occlude.",
              {{"path", T::String, "Reference image path (up to 4096 x 4096).", true},
-              {"view", T::String, "front (+Z), back (-Z), right (+X), left (-X), top (+Y), bottom (-Y). Default front.", false},
-              {"size", T::String, "New texture only: 1k (default), 2k, 4k (desktop only).", false},
+              {"view", T::String, "front (+Z), back (-Z), right (+X), left (-X), top (+Y), bottom (-Y). Default front.",
+               false},
+              {"size", T::String, "New texture only: 1k (default), 2k, 4k (memory permitting).", false},
               {"layer", T::String, "New layer name. Default Projection <view>.", false},
-              {"margin", T::Number, "Reference frame padding per side relative to fitted bounds, 0..0.5. Default 0.", false},
+              {"margin", T::Number, "Reference frame padding per side relative to fitted bounds, 0..0.5. Default 0.",
+               false},
               {"opacity", T::Number, "Source coverage multiplier >0..1. Default 1.", false},
-              {"feather", T::Number, "Fade at grazing angles over normal cosine 0..1. Default 0.2; 0 disables fade.", false}},
+              {"feather", T::Number, "Fade at grazing angles over normal cosine 0..1. Default 0.2; 0 disables fade.",
+               false}},
              projectTexture});
 
     reg.add({"texture_export",
