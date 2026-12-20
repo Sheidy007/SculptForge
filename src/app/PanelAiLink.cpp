@@ -21,6 +21,7 @@
 #include "core/MemoryGuard.h"
 #include "core/SculptReview.h"
 #include "core/SculptWorkspace.h"
+#include "core/PartArray.h"
 #include "core/Texture.h"
 #include <map>
 
@@ -2316,6 +2317,37 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok, Image*
             const double yaw = argNumber(args, "yaw", 0);
             if (!std::isfinite(yaw) || std::abs(yaw) > 360) return fail("Use yaw in -360..360");
             cam.yaw = glm::radians(float(yaw));
+            cam.ortho = true;
+            cam.shift = glm::vec2(0);
+            const AABB bounds = sceneBounds();
+            if (!bounds.valid()) return fail("No visible geometry");
+            cam.frame(bounds);
+            // A portrait live window used to leave most of the square tile empty.
+            // Fit the projected vertices once, retaining the full depth range.
+            if (doc_.splats.empty()) {
+                AABB projected;
+                auto skip = hiddenCutters();
+                const auto view = cam.view();
+                for (int i = 0; i < doc_.partCount(); ++i) {
+                    if (!doc_.parts[i].visible || std::find(skip.begin(), skip.end(), i) != skip.end()) continue;
+                    const Mesh& mesh = doc_.partMesh(i);
+                    glm::mat4 modelView = view * doc_.parts[i].transform;
+                    for (const auto& v : mesh.positions)
+                        projected.expand(glm::vec3(modelView * glm::vec4(v, 1)));
+                    const auto local = mesh.bounds();
+                    if (!local.valid()) continue;
+                    for (const auto& copy : partArrayCopies(doc_, i))
+                        for (int c = 0; c < 8; ++c)
+                            projected.expand(glm::vec3(view * copy * glm::vec4(c & 1 ? local.max.x : local.min.x,
+                                c & 2 ? local.max.y : local.min.y, c & 4 ? local.max.z : local.min.z, 1)));
+                }
+                if (projected.valid()) {
+                    auto p = projected.center(), span = projected.extent();
+                    cam.target += glm::transpose(glm::mat3(view)) * glm::vec3(p.x, p.y, 0);
+                    float half = .55f * std::max(span.x, span.y);
+                    if (half > 0 && cam.distance > 0) cam.fovY = 2.f * std::atan(half / cam.distance);
+                }
+            }
             RenderSettings style = renderSettings_;
             style.showMask = style.dimInactive = style.showFaceGroups = style.wireframe = false;
             style.fullDetail = true;
