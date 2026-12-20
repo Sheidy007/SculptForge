@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
+#include <sstream>
 
 namespace sf {
 
@@ -252,6 +253,48 @@ CommandResult runTransform(Document& doc, const Args& a) {
 } // namespace
 
 void registerTransformCommands(CommandRegistry& reg) {
+    reg.add({"place_parts",
+             "Place named Parts together without baking guides or moving vertices. One undo per Part. Tube points remain local.",
+             {{"names", T::String, "Exact Part names separated by |.", true},
+              {"scale", T::Number, "Uniform scale about pivot (0.01 to 100).", false},
+              {"pivot", T::String, "World x,y,z. Default origin.", false},
+              {"translate", T::String, "World x,y,z after scaling.", false},
+              {"rotate", T::String, "Degrees about world x,y,z before translation.", false}},
+             [](Document& doc, const Args& a) -> CommandResult {
+                 glm::vec3 pivot(0), translate(0), rotate(0);
+                 std::string error;
+                 if (!vecArg(a,"pivot",pivot,false,error) || !vecArg(a,"translate",translate,false,error) ||
+                     !vecArg(a,"rotate",rotate,false,error)) return {false,error};
+                 const float scale = float(argNumber(a, "scale", 1));
+                 if (!(scale >= 0.01f && scale <= 100)) return {false,"Invalid scale"};
+                 const auto rs = glm::mat3_cast(eulerRotation(rotate)) * scale;
+                 glm::mat4 delta(rs);
+                 delta[3] = glm::vec4(translate + pivot - rs * pivot, 1);
+                 const auto names = argString(a, "names");
+                 if (names.empty() || names.back() == '|') return {false, "Expected Part names"};
+                 std::istringstream in(names);
+                 std::vector<std::pair<int, glm::mat4>> pending;
+                 std::string name;
+                 while (std::getline(in, name, '|')) {
+                     int at = -1;
+                     for (int i = 0; i < doc.partCount(); ++i) {
+                         if (doc.parts[i].name != name) continue;
+                         if (at >= 0) return {false, "Ambiguous Part: " + name};
+                         at = i;
+                     }
+                     if (at < 0 || name.empty()) return {false, "Missing Part: " + name};
+                     for (auto& p : pending) if (p.first == at) return {false, "Repeated Part: " + name};
+                     const auto m = delta * doc.parts[at].transform;
+                     for (int c = 0; c < 4; ++c)
+                         for (int r = 0; r < 3; ++r)
+                             if (!std::isfinite(m[c][r])) return {false, "Invalid placement"};
+                     const float size = glm::length(glm::vec3(m[0]));
+                     if (size < 1e-5f || size > 1e5f) return {false, "Extreme cumulative scale"};
+                     pending.emplace_back(at, m);
+                 }
+                 for (auto& [i, m] : pending) doc.setPartTransform(i, m, "Place Parts");
+                 return {true, "Placed " + std::to_string(pending.size()) + " Parts"};
+             }});
     reg.add({"center_on_origin",
              "Move the active Part so the centre of its bounding box sits at the world origin 0,0,0 (with all: every "
              "visible Part together, keeping how they sit to each other). One undo step per Part.",

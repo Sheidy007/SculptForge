@@ -865,6 +865,13 @@ TEST(project_film_round_trip) {
     CHECK(reg.execute(restored,"mane_groom",{{"names",restored.parts[1].name}}).ok);
     CHECK(reg.execute(restored,"undo",{}).ok);
     restored.selectPart(1);
+    const auto guideName = restored.parts[1].name;
+    CHECK(!reg.execute(restored, "place_parts", {{"names",guideName+"|missing"}, {"scale",0.8}}).ok);
+    CHECK(!restored.parts[1].moved());
+    CHECK(reg.execute(restored, "place_parts", {{"names",guideName},{"scale",0.8},{"pivot",std::string("0,1,0")}}).ok);
+    CHECK(std::abs(restored.parts[1].transform[3].y - 0.2f) < 0.00001f);
+    CHECK(reg.execute(restored,"undo",{}).ok);
+    CHECK(!restored.parts[1].moved());
     CHECK(reg.execute(restored,"tube_repath",{{"points",std::string("0,0,0,0.02 0,1,0,0.03")}}).ok);
     CHECK(restored.mesh.tube.points.size() == 2);
     CHECK(reg.execute(restored,"undo",{}).ok);

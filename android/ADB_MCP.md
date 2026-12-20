@@ -279,3 +279,10 @@ new mesh. Use different seeds for successive layers.
 * Find a short list before choosing a brush, e.g. `brush_list {"query":"hair","compact":true,"limit":8}`. Pass a specific brush per stroke. Use Smooth only to relax a surface.
 * Prefer `mane_groom {"names":"Malar fall|Temple arc"}`. Numeric IDs are session-local. Changed geometry requires explicit `original:true` to follow the stored guide. Linked transforms are applied.
 * Use `tube_repath` with a complete list of x,y,z,r control points for one rebuild and one undo instead of moving one point per command.
+
+### mcp.28
+
+Use `place_parts {"names":"Guide|Coat","scale":0.94,"pivot":"0,0,0"}` to adjust
+a whole assembly without baking guide edits. All names are verified before
+any changes. Undo is per Part. Points in tube_repath remain local, and
+mane_groom applies the new placement when building a fresh mesh.
