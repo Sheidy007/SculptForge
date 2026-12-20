@@ -63,7 +63,16 @@ jobs:
         if: always() && !cancelled()
         run: ccache -s
       - name: Run targeted tests
-        run: build-mcp-tests/sculptforge_bridge_tests sculpt_review_forms project_film_round_trip ai_switch_local_bridge_default agent_context_and_part_id texture_project_reference reference_agent_calibration_and_brush_controls ai_link_policy ai_link_authorized_local_without_approval ai_link_local_workspace_policy ai_switch_local_live_without_http
+        env:
+          SF_KEEP_TEST_ASSET: '1'
+          TMPDIR: ${{ runner.temp }}
+        run: build-mcp-tests/sculptforge_bridge_tests asset_separation animated_asset_roundtrip texture_commands texture_auto_uv_gives_every_corner_a_uv sculpt_review_forms project_film_round_trip ai_switch_local_bridge_default agent_context_and_part_id texture_project_reference reference_agent_calibration_and_brush_controls ai_link_policy ai_link_authorized_local_without_approval ai_link_local_workspace_policy ai_switch_local_live_without_http
+      - run: cp THIRD_PARTY_NOTICES.md android/ASSET_WORKFLOW.md "${{ runner.temp }}/sf_animated_asset/"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: animated-asset-demo
+          path: ${{ runner.temp }}/sf_animated_asset
+          if-no-files-found: error
   apk:
     needs: preflight
     runs-on: ubuntu-24.04

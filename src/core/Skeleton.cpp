@@ -1,6 +1,10 @@
 // SculptForge - open source digital sculpting
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/Skeleton.h"
+#include "core/BoneClip.h"
+#include <random>
+#include <set>
+#include <sstream>
 
 #include "core/BVH.h"
 #include "core/Commands.h"
@@ -592,6 +596,202 @@ CommandResult posed(Document& doc, const std::vector<glm::quat>& pose, const std
 
 void registerSkeletonCommands(CommandRegistry& reg) {
     using T = ParamSpec::Type;
+    reg.add({"skeleton_bind",
+             "Bind active unrigged mesh in part space. Supply joint pivots and influence radii OR source_id of another "
+             "part in bind pose. Check automatic weights by posing.",
+             {{"joints", T::String, "name,parent_index,x,y,z,radius | ... Parent precedes child, root -1. Up to 256.",
+               false},
+              {"name", T::String, "Rig name", false},
+              {"source_id", T::Number, "Share this Part's skeleton", false},
+              {"rigid", T::String, "Bind all vertices to a named joint (eyes, teeth etc.)", false}},
+             [](Document& d, const Args& a) -> CommandResult {
+                 if (d.mesh.skin || !d.mesh.triangleCount() || d.mesh.multires || d.activePartInfo().moved() ||
+                     !d.mesh.tube.empty() || !d.mesh.forgespheres.empty())
+                     return {false, "Select an unrigged, baked mesh with identity placement and no multires"};
+                 if (a.contains("source_id") == a.contains("joints")) return {false, "Supply only joints or source_id"};
+                 auto rig = std::make_shared<SkinRig>();
+                 std::vector<float> radii;
+                 if (a.contains("source_id")) {
+                     double id = argNumber(a, "source_id", 0);
+                     if (!(id >= 1 && id <= UINT32_MAX && uint32_t(id) == id)) return {false, "Invalid source ID"};
+                     int i = d.partIndex(uint32_t(id));
+                     if (i < 0 || d.parts[i].moved() || !skinFits(d.partMesh(i)) || !d.partMesh(i).skin->atBind())
+                         return {false, "Source must be at bind with identity placement"};
+                     rig->skeleton = d.partMesh(i).skin->skeleton;
+                     radii.assign(rig->skeleton->joints.size(), 1.f);
+                 } else {
+                     auto s = std::make_shared<Skeleton>();
+                     s->name = argString(a, "name", "Character");
+                     if (s->name.empty() || s->name.size() > 128) return {false, "Invalid skeleton name"};
+                     std::random_device random;
+                     s->figure = (uint64_t(random()) << 32) | random() | 1;
+                     std::istringstream rows(argString(a, "joints"));
+                     std::string row;
+                     std::set<std::string> names;
+                     while (std::getline(rows, row, '|')) {
+                         std::replace(row.begin(), row.end(), ',', ' ');
+                         std::istringstream in(row);
+                         SkelJoint j;
+                         glm::vec3 p;
+                         float radius;
+                         std::string tail;
+                         if (!(in >> j.name >> j.parent >> p.x >> p.y >> p.z >> radius) || (in >> tail) ||
+                             j.name.find('/') != std::string::npos || j.name.size() > 64 ||
+                             !names.insert(j.name).second ||
+                             !(glm::length(p) < 1e6f && radius >= 1e-6f && radius < 1e6f) || s->joints.size() >= 256 ||
+                             (s->joints.empty() ? j.parent != -1 : j.parent < 0 || j.parent >= int(s->joints.size())))
+                             return {false, "Invalid joint, parent order, radius or duplicate name"};
+                         j.path = j.parent < 0 ? j.name : s->joints[j.parent].path + "/" + j.name;
+                         if (j.path.size() > kMaxJointNameBytes) return {false, "Joint path too long"};
+                         j.bind = glm::translate(glm::mat4(1), p);
+                         j.rest = j.parent < 0 ? j.bind : glm::inverse(s->joints[j.parent].bind) * j.bind;
+                         s->joints.push_back(j);
+                         radii.push_back(radius);
+                     }
+                     if (s->joints.empty()) return {false, "Missing joints"};
+                     s->finalize();
+                     rig->skeleton = s;
+                 }
+                 const auto& s = *rig->skeleton;
+                 auto rigid = argString(a, "rigid");
+                 int fixed = rigid.empty() ? -1 : s.find(rigid);
+                 if (!rigid.empty() && fixed < 0) return {false, "Unknown rigid joint"};
+                 size_t count = d.mesh.vertexCount();
+                 if (fixed < 0 && count * s.joints.size() > 80000000)
+                     return {false, "Bind lower resolution mesh first or use rigid"};
+                 auto w = std::make_shared<SkinWeights>();
+                 w->joints.resize(count);
+                 w->weights.resize(count);
+                 for (size_t i = 0; i < count; i++) {
+                     glm::u16vec4 ids(0);
+                     glm::vec4 weights(0);
+                     if (fixed >= 0) {
+                         ids.x = uint16_t(fixed);
+                         weights.x = 1;
+                     } else {
+                         auto p = d.mesh.basePositions()[i];
+                         for (size_t j = 0; j < s.joints.size(); j++) {
+                             glm::vec3 v = (p - glm::vec3(s.joints[j].bind[3])) / radii[j];
+                             float score = 1 / (1e-5f + glm::dot(v, v));
+                             uint16_t id = uint16_t(j);
+                             for (int k = 0; k < 4; k++)
+                                 if (score > weights[k]) {
+                                     std::swap(weights[k], score);
+                                     std::swap(ids[k], id);
+                                 }
+                         }
+                         float sum = weights.x + weights.y + weights.z + weights.w;
+                         if (!(sum > 0)) return {false, "Invalid mesh coordinates"};
+                         weights /= sum;
+                     }
+                     w->joints[i] = ids;
+                     w->weights[i] = weights;
+                 }
+                 rig->weights = w;
+                 rig->pose.assign(s.joints.size(), glm::quat(1, 0, 0, 0));
+                 UndoRecord r;
+                 r.label = "Bind skeleton";
+                 r.skin = std::make_unique<SkinUndo>();
+                 d.mesh.skin = rig;
+                 d.undo.push(std::move(r));
+                 return {true, "Bound " + std::to_string(count) + " vertices to " + std::to_string(s.joints.size()) +
+                                   " joints"};
+             }});
+    reg.add({"skeleton_weight",
+             "Blend selected joint into masked vertices in bind pose. Mask 1 receives full strength. Hidden vertices "
+             "excluded.",
+             {{"joint", T::String, "Joint name", true}, {"strength", T::Number, "0..1", true}},
+             [](Document& d, const Args& a) -> CommandResult {
+                 if (!skinFits(d.mesh) || !d.mesh.skin->atBind()) return {false, "Need skeleton at bind"};
+                 float strength = argNumber(a, "strength", 0);
+                 int j = d.mesh.skin->skeleton->find(argString(a, "joint"));
+                 if (!(strength > 0 && strength <= 1) || j < 0) return {false, "Invalid joint or strength"};
+                 auto rig = std::make_shared<SkinRig>(*d.mesh.skin);
+                 auto w = std::make_shared<SkinWeights>(*rig->weights);
+                 size_t changed = 0;
+                 for (size_t i = 0; i < d.mesh.vertexCount(); i++) {
+                     float f = d.mesh.maskAt(i) * strength;
+                     if (!(f > 0) || d.mesh.vertexHidden(i)) continue;
+                     auto& ids = w->joints[i];
+                     auto& weights = w->weights[i];
+                     int slot = 0;
+                     for (int k = 0; k < 4; k++) {
+                         if (ids[k] == j && weights[k] > 0) {
+                             slot = k;
+                             break;
+                         }
+                         if (weights[k] < weights[slot]) slot = k;
+                     }
+                     if (ids[slot] != j) weights[slot] = 0;
+                     ids[slot] = uint16_t(j);
+                     weights *= 1 - f;
+                     weights[slot] += f;
+                     weights /= weights.x + weights.y + weights.z + weights.w;
+                     ++changed;
+                 }
+                 if (!changed) return {false, "Mask the vertices to weight first"};
+                 rig->weights = w;
+                 rig->rest.reset();
+                 rig->posedHash = 0;
+                 UndoRecord r;
+                 r.label = "Joint weights";
+                 r.skin = std::make_unique<SkinUndo>();
+                 r.skin->rig = d.mesh.skin;
+                 d.mesh.skin = rig;
+                 d.undo.push(std::move(r));
+                 return {true, "Weighted " + std::to_string(changed) + " vertices"};
+             }});
+    reg.add({"skeleton_clip",
+             "Project rotation clip. Record current pose at seconds, sample interpolated pose, list, delete key or "
+             "clear. Reset to bind after sampling before export_glb rig=true.",
+             {{"action", T::String, "key, sample, list, delete, clear", true},
+              {"time", T::Number, "Seconds 0..3600", false}},
+             [](Document& d, const Args& a) -> CommandResult {
+                 auto action = argString(a, "action");
+                 if (action == "clear") {
+                     d.projectSettings.set("boneClip", Json());
+                     d.modified = true;
+                     return {true, "Cleared clip"};
+                 }
+                 if (!skinFits(d.mesh)) return {false, "Select bound mesh"};
+                 auto& rig = *d.mesh.skin;
+                 const auto& s = *rig.skeleton;
+                 BoneClip clip;
+                 std::string err;
+                 if (!clip.read(s, d.projectSettings["boneClip"], err)) return {false, err};
+                 if (action == "list") {
+                     Json times = Json::array();
+                     for (float t : clip.times)
+                         times.push(t);
+                     return {true, times.dump()};
+                 }
+                 float t = argNumber(a, "time", -1);
+                 if (!(t >= 0 && t <= 3600)) return {false, "Supply time in seconds"};
+                 if (action == "sample") {
+                     if (clip.times.empty()) return {false, "Empty clip"};
+                     return posed(d, clip.sample(t), "Sample clip");
+                 }
+                 auto it = std::lower_bound(clip.times.begin(), clip.times.end(), t);
+                 auto idx = it - clip.times.begin();
+                 bool exists = it != clip.times.end() && *it == t;
+                 if (action == "delete" && exists) {
+                     clip.times.erase(it);
+                     clip.poses.erase(clip.poses.begin() + idx);
+                 } else if (action == "key") {
+                     if (exists)
+                         clip.poses[idx] = rig.pose;
+                     else {
+                         if (clip.times.size() >= 1024 || (clip.times.size() + 1) * s.joints.size() > 262144)
+                             return {false, "Clip full"};
+                         clip.times.insert(it, t);
+                         clip.poses.insert(clip.poses.begin() + idx, rig.pose);
+                     }
+                 } else
+                     return {false, "Invalid action or missing key"};
+                 d.projectSettings.set("boneClip", clip.times.empty() ? Json() : clip.encode(s));
+                 d.modified = true;
+                 return {true, "Keys " + std::to_string(clip.times.size())};
+             }});
     reg.add({"skeleton_info",
              "Skeleton: the active Part's joints (name, parent, turned or not), the Parts bound to the same skeleton and "
              "how many vertices it weights.",

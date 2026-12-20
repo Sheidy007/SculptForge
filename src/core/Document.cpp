@@ -34,7 +34,8 @@ uint32_t Document::newPartId(Part& p) {
 
 void Document::setMesh(Mesh m, std::string name, BVH* built) {
     liveEpoch = nextEpoch++;
-    for (const char* key : {"filmId", "filmPaused", "sculptPlan", "sculptCards", "sculptHistory", "sculptLog"})
+    for (const char* key : {"filmId", "filmPaused", "sculptPlan", "sculptCards", "sculptHistory", "sculptLog",
+                            "boneClip", "face_animation"})
         if (projectSettings.has(key)) projectSettings.set(key, Json());
     mesh = std::move(m);
     mesh.topologyDirty = true;

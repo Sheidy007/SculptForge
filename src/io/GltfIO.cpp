@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "io/GltfIO.h"
 
+#include "core/BoneClip.h"
 #include "core/Json.h"
 #include "io/TextureExport.h"
 
@@ -112,7 +113,7 @@ bool saveGlb(const std::string& path, const Mesh& mesh, const std::string& name,
 }
 
 bool saveGlb(const std::string& path, const std::vector<MeshObjectRef>& objects, const std::string& sceneName,
-             std::string& error, const MorphAnimation* animation) {
+             std::string& error, const MorphAnimation* animation, const Json* rigClip) {
     if (objects.empty()) {
         error = "Nothing to export";
         return false;
@@ -169,12 +170,61 @@ bool saveGlb(const std::string& path, const std::vector<MeshObjectRef>& objects,
         return accessorCount++;
     };
 
+    const Skeleton* skeleton = nullptr;
+    BoneClip clip;
+    if (rigClip) {
+        for (const auto& o : objects)
+            if (o.mesh->skin) {
+                if (!skinFits(*o.mesh) || !o.mesh->skin->atBind() || o.transform != glm::mat4(1) || o.instanceOf >= 0) {
+                    error =
+                        "Rig export needs fitting weights, skeleton_reset and identity placement without linked copies";
+                    return false;
+                }
+                const auto& s = *o.mesh->skin->skeleton;
+                if (!skeleton) skeleton = &s;
+                if (s.name != skeleton->name || s.figure != skeleton->figure ||
+                    s.joints.size() != skeleton->joints.size()) {
+                    error = "Export one skeleton at a time";
+                    return false;
+                }
+                for (size_t j = 0; j < s.joints.size(); ++j) {
+                    auto& joint = s.joints[j];
+                    if (joint.path != skeleton->joints[j].path || joint.bind != skeleton->joints[j].bind ||
+                        (j == 0 ? joint.parent != -1 : joint.parent < 0 || joint.parent >= int(j))) {
+                        error = "Need a single root with matching binds";
+                        return false;
+                    }
+                    auto r = glm::mat3(s.localBind[j]);
+                    auto ortho = glm::transpose(r) * r;
+                    for (int k = 0; k < 3; k++)
+                        if (!(glm::length(ortho[k] - glm::mat3(1)[k]) < 1e-4f && glm::determinant(r) > 0)) {
+                            error = "Bake joint scale or reflections before rig export";
+                            return false;
+                        }
+                }
+            }
+        if (!skeleton) {
+            error = "No visible skeleton";
+            return false;
+        }
+        if (!clip.read(*skeleton, *rigClip, error)) return false;
+    }
+    auto raw = [&](const auto& values, const char* type, int component, int target) {
+        size_t length = values.size() * sizeof(values[0]);
+        auto off = bin.append(values.data(), length);
+        views.push_back({off, length, target});
+        accessors << (accessorCount ? "," : "") << "{\"bufferView\":" << views.size() - 1
+                  << ",\"componentType\":" << component << ",\"count\":" << values.size() << ",\"type\":\"" << type
+                  << "\"}";
+        return accessorCount++;
+    };
     // One node and one mesh per object, each with its own morph targets. A linked copy (#94, instanceOf) is a
     // node of its own, placed by its matrix, reusing the first one's mesh.
     std::vector<int> meshOf(objects.size(), -1);
     int meshCount = 0;
     auto addNode = [&](size_t oi) {
         nodes << (oi ? "," : "") << "{\"mesh\":" << meshOf[oi] << ",\"name\":\"" << jsonEscape(objects[oi].name) << "\"";
+        if (skeleton && objects[oi].mesh->skin) nodes << ",\"skin\":0";
         if (objects[oi].transform != glm::mat4(1.0f)) {
             std::ostringstream m;
             m.precision(9);
@@ -320,6 +370,37 @@ bool saveGlb(const std::string& path, const std::vector<MeshObjectRef>& objects,
         std::ostringstream& json = meshes; // this object's entry in "meshes"
         json << (meshOf[oi] ? "," : "") << "{\"name\":\"" << jsonEscape(name) << "\",\"primitives\":[{\"attributes\":{\"POSITION\":"
              << posAcc << ",\"NORMAL\":" << nrmAcc;
+        if (skeleton && mesh.skin) {
+            const auto& w = *mesh.skin->weights;
+            if (w.weights.size() != mesh.vertexCount()) {
+                error = "Invalid weight count";
+                return false;
+            }
+            std::vector<glm::u16vec4> ids;
+            std::vector<glm::vec4> weights;
+            for (size_t i = 0; i < (uvs ? source.size() : mesh.vertexCount()); i++) {
+                size_t v = uvs ? source[i] : i;
+                auto j = w.joints[v];
+                auto f = w.weights[v];
+                float sum = 0;
+                for (int k = 0; k < 4; k++) {
+                    if (!f[k]) j[k] = 0;
+                    if (j[k] >= skeleton->joints.size() || !(f[k] >= 0 && f[k] <= 1)) {
+                        error = "Invalid joint or weight";
+                        return false;
+                    }
+                    sum += f[k];
+                }
+                if (!(std::abs(sum - 1) < 1e-4f)) {
+                    error = "Weights must sum to one";
+                    return false;
+                }
+                ids.push_back(j);
+                weights.push_back(f / sum);
+            }
+            json << ",\"JOINTS_0\":" << raw(ids, "VEC4", 5123, 34962)
+                 << ",\"WEIGHTS_0\":" << raw(weights, "VEC4", 5126, 34962);
+        }
         if (colors) json << ",\"COLOR_0\":" << colorAcc;
         if (uvs) json << ",\"TEXCOORD_0\":" << uvAcc;
         json << "},\"indices\":" << idxAcc << ",\"mode\":4";
@@ -369,6 +450,46 @@ bool saveGlb(const std::string& path, const std::vector<MeshObjectRef>& objects,
         }
     }
 
+    std::ostringstream skin;
+    if (skeleton) {
+        const auto& s = *skeleton;
+        const size_t root = objects.size();
+        skin << "{\"inverseBindMatrices\":" << raw(s.inverseBind, "MAT4", 5126, 0) << ",\"skeleton\":" << root
+             << ",\"joints\":[";
+        int input = clip.times.empty() ? -1 : addScalars(clip.times, true);
+        for (size_t i = 0; i < s.joints.size(); i++) {
+            skin << (i ? "," : "") << root + i;
+            auto& j = s.joints[i];
+            glm::quat bind = glm::normalize(glm::quat_cast(glm::mat3(s.localBind[i])));
+            nodes.precision(9);
+            nodes << ",{\"name\":\"" << jsonEscape(j.name)
+                  << "\",\"translation\":" << vec3Json(glm::vec3(s.localBind[i][3])) << ",\"rotation\":[" << bind.x
+                  << "," << bind.y << "," << bind.z << "," << bind.w << "]";
+            bool first = true;
+            for (size_t k = i + 1; k < s.joints.size(); k++)
+                if (s.joints[k].parent == int(i)) {
+                    nodes << (first ? ",\"children\":[" : ",") << root + k;
+                    first = false;
+                }
+            if (!first) nodes << "]";
+            nodes << "}";
+            if (input < 0) continue;
+            std::vector<glm::vec4> track;
+            for (auto& pose : clip.poses) {
+                auto q = glm::normalize(bind * pose[i]);
+                glm::vec4 v(q.x, q.y, q.z, q.w);
+                if (!track.empty() && glm::dot(track.back(), v) < 0) v = -v;
+                track.push_back(v);
+            }
+            auto output = raw(track, "VEC4", 5126, 0);
+            samplers << (animated ? "," : "") << "{\"input\":" << input << ",\"output\":" << output
+                     << ",\"interpolation\":\"LINEAR\"}";
+            channels << (animated ? "," : "") << "{\"sampler\":" << animated << ",\"target\":{\"node\":" << root + i
+                     << ",\"path\":\"rotation\"}}";
+            ++animated;
+        }
+        skin << "]}";
+    }
     std::ostringstream json;
     json << "{\"asset\":{\"version\":\"2.0\",\"generator\":\"SculptForge\"}";
     if (anyGlass) // (used, not required: a viewer without them shows the Part as an opaque base)
@@ -377,6 +498,7 @@ bool saveGlb(const std::string& path, const std::vector<MeshObjectRef>& objects,
     if (objects.size() > 1) json << "\"name\":\"" << jsonEscape(sceneName) << "\",";
     json << "\"nodes\":[";
     for (size_t i = 0; i < objects.size(); ++i) json << (i ? "," : "") << i;
+    if (skeleton) json << "," << objects.size();
     json << "]}],\"nodes\":[" << nodes.str() << "],\"meshes\":[" << meshes.str() << "],\"accessors\":["
          << accessors.str() << "],\"bufferViews\":[";
     for (size_t i = 0; i < views.size(); ++i) {
@@ -392,9 +514,10 @@ bool saveGlb(const std::string& path, const std::vector<MeshObjectRef>& objects,
         json << "]";
     }
     if (materialCount) json << ",\"materials\":[" << materials.str() << "]";
+    if (skeleton) json << ",\"skins\":[" << skin.str() << "]";
     if (animated)
-        json << ",\"animations\":[{\"name\":\"" << jsonEscape(animation->name) << "\",\"samplers\":[" << samplers.str()
-             << "],\"channels\":[" << channels.str() << "]}]";
+        json << ",\"animations\":[{\"name\":\"" << jsonEscape(animation ? animation->name : "Motion")
+             << "\",\"samplers\":[" << samplers.str() << "],\"channels\":[" << channels.str() << "]}]";
     json << "}";
 
     return writeGlbFile(path, json.str(), bin.data, error);

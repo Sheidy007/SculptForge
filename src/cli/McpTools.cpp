@@ -769,6 +769,11 @@ Json mcpLiveTools() {
                         "or reject with trial_id. abandon releases a conflict without changing geometry.",
                         {{"action", schemaProp("string", "begin, accept, reject, abandon")},
                          {"trial_id", schemaProp("string", "From begin/status.")}}));
+    tools.push(liveTool(
+        "uv_sheet", "Inspect active UV layout, sampled overlaps or a material map, no edits.",
+        {{"mode", schemaProp("string",
+                             "wire, coverage, base_color, roughness, metallic, normal, height, ao, emissive, opacity")},
+         {"size", schemaProp("number", "128..768 preview, default 512")}}));
     tools.push(liveTool("sculpt_sections", "Five horizontal sections of the active mesh in local space.", {}));
     tools.push(liveTool("frame_pick",
                         "Intersect a named review frame with visible mesh Parts. Return occlusion, world hit and a "
@@ -778,18 +783,21 @@ Json mcpLiveTools() {
                          {"v", schemaProp("number", "0..1 from top")},
                          {"radius", schemaProp("number", "World radius")},
                          {"mirror", schemaProp("boolean", "Preview across world X=0")}}));
-    tools.push(
-        liveTool("sculpt_stage",
-                 "Project memory. 1 volumes, 2 proportions, 3 secondary, 4 face, 5 neck/mane, 6 locks, 7 topology, 8 "
-                 "detail, 9 materials. Inspect before advancing.",
-                 {{"strict", schemaProp("boolean", "Opt into mandatory seven full neutral views for this project.")},
-                  {"receipt", schemaProp("string", "From completed review")},
-                  {"worst", schemaProp("string", "Weakest reviewed direction")},
-                  {"next_edit", schemaProp("string", "Next operation or reason to rebuild")},
-                  {"goal", schemaProp("string", "Project goal (required initially).")},
-                  {"note", schemaProp("string", "Assessment and next edit.")},
-                  {"stage", schemaProp("number", "1..9, advance by one after visual review.")},
-                  {"verified", schemaProp("boolean", "Confirm visual assessment.")}}));
+    tools.push(liveTool(
+        "sculpt_stage", "Project memory for any asset. Define your own workflow before advancing.",
+        {{"profile",
+          schemaProp("string", "Any asset type. Default general. Only lion enables lion-specific visibility rules.")},
+         {"stages",
+          schemaProp("string",
+                     "1..64 workflow labels separated by |. Example: dimensions|panels|joinery|materials|delivery.")},
+         {"strict", schemaProp("boolean", "Opt into mandatory seven full neutral views for this project.")},
+         {"receipt", schemaProp("string", "From completed review")},
+         {"worst", schemaProp("string", "Weakest reviewed direction")},
+         {"next_edit", schemaProp("string", "Next operation or reason to rebuild")},
+         {"goal", schemaProp("string", "Project goal (required initially).")},
+         {"note", schemaProp("string", "Assessment and next edit.")},
+         {"stage", schemaProp("number", "Within workflow, advance by one after visual review.")},
+         {"verified", schemaProp("boolean", "Confirm visual assessment.")}}));
     tools.push(liveTool(
         "viewport_multiview",
         "Inspect 1..3 square orthographic PNGs at the same scale without moving the user's camera.",
@@ -910,10 +918,10 @@ Json mcpLiveTools() {
 bool mcpIsWindowCommand(const std::string& name) { return name == "viewport_shading"; }
 
 bool mcpIsLiveTool(const std::string& name) {
-    return name == "sculpt_sections" || name == "frame_pick" || name == "sculpt_trial" || name == "sculpt_checkpoint" ||
-           name == "sculpt_stage" || name == "project_timelapse" || name == "viewport_multiview" ||
-           name == "surface_pick" || name == "viewport_image" || name == "view_set" || name == "view_turntable" ||
-           name == "view_closeup" || name == "stroke_screen" || name == "stroke_sequence" ||
+    return name == "uv_sheet" || name == "sculpt_sections" || name == "frame_pick" || name == "sculpt_trial" ||
+           name == "sculpt_checkpoint" || name == "sculpt_stage" || name == "project_timelapse" ||
+           name == "viewport_multiview" || name == "surface_pick" || name == "viewport_image" || name == "view_set" ||
+           name == "view_turntable" || name == "view_closeup" || name == "stroke_screen" || name == "stroke_sequence" ||
            name == "texture_reference_image" || name == "reference_compare" || name == "stroke_reference";
 }
 

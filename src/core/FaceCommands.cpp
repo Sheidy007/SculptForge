@@ -188,24 +188,29 @@ void registerFaceCommands(CommandRegistry& registry) {
                       return {true, std::string("Face: ") + p->name};
                   }});
 
-    registry.add({"face_take_bake",
-                  "Bakes a recorded face take (JSON frames from the phone link: {\"type\":\"face\",\"t\":ms,\"weights\":"
-                  "{...}}) into keyframed blend-shape weights. GLB export writes them as a glTF animation and USD export "
-                  "as time samples; the take is saved with the project.",
-                  {{"path", T::String, "The take file (.json array, {\"frames\":[...]} or JSON Lines).", true},
-                   {"fps", T::Number, "Keys per second (default 30).", false}},
-                  [](Document& doc, const Args& a) -> CommandResult {
-                      MorphAnimation take;
-                      std::string error;
-                      if (!loadFaceTake(argString(a, "path"), take, error)) return {false, error};
-                      const float fps = float(std::clamp(argNumber(a, "fps", 30.0), 1.0, 240.0));
-                      MorphAnimation baked = resampleMorphAnimation(take, fps);
-                      setBakedFaceAnimation(doc, &baked);
-                      char buf[96];
-                      std::snprintf(buf, sizeof buf, "%.2f s, %zu keys at %g fps", double(baked.duration()), baked.times.size(),
-                                    double(fps));
-                      return {true, "Baked take '" + baked.name + "' (" + buf + "): exports with GLB and USD"};
-                  }});
+    registry.add(
+        {"face_take_bake",
+         "Bakes a recorded face take (JSON frames from the phone link: {\"type\":\"face\",\"t\":ms,\"weights\":"
+         "{...}}) into keyframed blend-shape weights. GLB export writes them as a glTF animation and USD export "
+         "as time samples; the take is saved with the project.",
+         {{"path", T::String, "The take file (.json array or JSON Lines).", false},
+          {"frames", T::String, "Inline JSON array of t (ms) and weights instead of a file.", false},
+          {"fps", T::Number, "Keys per second (default 30).", false}},
+         [](Document& doc, const Args& a) -> CommandResult {
+             MorphAnimation take;
+             std::string error;
+             if (a.contains("path") == a.contains("frames")) return {false, "Supply path or frames"};
+             if (a.contains("frames") ? !parseFaceTake(argString(a, "frames"), take, error)
+                                      : !loadFaceTake(argString(a, "path"), take, error))
+                 return {false, error};
+             const float fps = float(std::clamp(argNumber(a, "fps", 30.0), 1.0, 240.0));
+             MorphAnimation baked = resampleMorphAnimation(take, fps);
+             setBakedFaceAnimation(doc, &baked);
+             char buf[96];
+             std::snprintf(buf, sizeof buf, "%.2f s, %zu keys at %g fps", double(baked.duration()), baked.times.size(),
+                           double(fps));
+             return {true, "Baked take '" + baked.name + "' (" + buf + "): exports with GLB and USD"};
+         }});
 
     registry.add({"face_take_clear", "Removes the baked face take (exports go back to a still pose).", {},
                   [](Document& doc, const Args&) -> CommandResult {

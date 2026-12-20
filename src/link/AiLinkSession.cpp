@@ -164,9 +164,14 @@ AiDecision AiLinkPolicy::classify(const Command* cmd, const std::string& name, c
             const bool picture = ext == ".png" || ext == ".jpg" || ext == ".jpeg";
             const bool save = name == "save_project" || name == "export_glb" || name == "export_stl" || name == "export_ply" || name == "save_obj" || name == "export_fbx" || name == "export_usd";
             const bool load = name == "open" || name == "open_project" || name == "open_obj" || name == "part_append";
-            const bool reference = name == "reference_add" || name == "reference_pair" || name == "texture_project";
+            const bool reference = name == "reference_add" || name == "reference_pair" || name == "texture_project" ||
+                                   name == "texture_import" || name == "texture_map_import";
             std::error_code localEc;
+            if (inWork && ext == ".sfbrush" &&
+                (name == "brush_load" || (name == "brush_save" && !fs::exists(p, localEc) && !localEc)))
+                continue;
             if (writer && save && inWork && model && !runnable(p) && !fs::exists(p, localEc) && !localEc) continue;
+            if (!writer && inRef && ext == ".glb" && (name == "part_append" || name == "open")) continue;
             if (!writer && ((load && inWork && model) || (reference && (inRef || inWork) && picture))) continue;
             return {AiVerdict::Deny, "Local AI: path or operation outside the permitted workspace, or destination already exists: " + shown};
         }

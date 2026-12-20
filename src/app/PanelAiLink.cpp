@@ -20,6 +20,7 @@
 #include "app/ProjectFilm.h"
 #include "core/MemoryGuard.h"
 #include "core/SculptReview.h"
+#include "core/Texture.h"
 #include <map>
 
 #include "app/I18n.h"
@@ -752,13 +753,15 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
     bool strict = doc_.projectSettings["sculptPlan"]["strict"].asBool();
     const bool read = call.name == "sculpt_context" || call.name == "viewport_multiview" || call.name == "frame_pick" ||
                       call.name == "surface_pick" || call.name == "sculpt_sections" || call.name == "mesh_check" ||
-                      call.name == "scene_overview" || call.name == "sculpt_checkpoint";
+                      call.name == "asset_check" || call.name == "uv_sheet" || call.name == "uv_info" ||
+                      call.name == "skeleton_info" || call.name == "scene_overview" || call.name == "sculpt_checkpoint";
     if ((!call.expectedVersion.empty() && call.expectedVersion != s.review.token()) ||
         (strict && !read && call.name != "project_timelapse" && call.expectedVersion.empty())) {
         deny("stale_version: refresh sculpt_status and review before editing");
         return;
     }
-    if ((call.name == "mane_guide" || call.name == "sculpt_landmark" || call.name == "sculpt_merge_copy" ||
+    if ((call.name == "part_detach" || call.name == "part_bisect" || call.name == "part_join_copy" ||
+         call.name == "mane_guide" || call.name == "sculpt_landmark" || call.name == "sculpt_merge_copy" ||
          call.name == "sculpt_move" || call.name == "sculpt_lid") &&
         (call.expectedVersion.empty() || !call.expectedPartId)) {
         deny("Supply expected_version and expected_part_id from sculpt_status");
@@ -770,8 +773,9 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
     }
     if (!read && s.session->authorizedLocal()) {
         size_t need = commandMemoryNeed(doc_.mesh, call.name, call.args);
+        if (call.name == "part_detach" || call.name == "part_bisect") need = doc_.mesh.memoryBytes() * 4;
         if (call.name == "sculpt_move") need = doc_.mesh.memoryBytes() * 2;
-        if (call.name == "sculpt_merge_copy")
+        if (call.name == "sculpt_merge_copy" || call.name == "part_join_copy")
             for (int i = 0; i < doc_.partCount(); i++)
                 if (doc_.parts[i].visible) need += doc_.partMesh(i).memoryBytes() * 2;
         if (need && !checkMemory(need).enough) {
@@ -1393,6 +1397,77 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
         if (!image(img)) return fail("Cannot encode footprint");
         return content;
     }
+    if (name == "uv_sheet") {
+        const auto& m = doc_.mesh;
+        if (!m.hasUvs()) return fail("Select a mesh with UVs");
+        std::string mode = argString(args, "mode", "wire");
+        double size = argNumber(args, "size", 512);
+        if (!(size >= 128 && size <= 768 && std::floor(size) == size)) return fail("Expected integer size 128..768");
+        int n = int(size);
+        Image out;
+        out.width = out.height = n;
+        out.rgba.assign(n * n * 4, 255);
+        if (mode == "wire" || mode == "coverage") {
+            std::vector<uint8_t> count(n * n);
+            size_t cost = 0;
+            int skipped = 0;
+            for (size_t i = 0; i < m.triangleCount(); i++) {
+                auto u = &m.uvs[3 * i];
+                auto lo = glm::min(u[0], glm::min(u[1], u[2])), hi = glm::max(u[0], glm::max(u[1], u[2]));
+                if (!(lo.x >= 0 && lo.y >= 0 && hi.x <= 1 && hi.y <= 1)) {
+                    ++skipped;
+                    continue;
+                }
+                cost += size_t((2 + n * (hi.x - lo.x)) * (2 + n * (hi.y - lo.y)));
+                if (cost > 96000000) return fail("UV rendering budget exceeded. Try a smaller size");
+                if (mode == "coverage") {
+                    rasterizeUvTriangle(u[0], u[1], u[2], n, n, [&](int x, int y, float, float, float) {
+                        int p = (n - 1 - y) * n + x;
+                        auto c = &out.rgba[p * 4];
+                        bool overlap = count[p] != 0;
+                        count[p] = 1;
+                        c[0] = overlap ? 230 : 32;
+                        c[1] = overlap ? 40 : 160;
+                        c[2] = overlap ? 40 : 142;
+                    });
+                } else
+                    for (int j = 0; j < 3; j++) {
+                        auto a = u[j] * float(n - 1), b = u[(j + 1) % 3] * float(n - 1);
+                        int steps = 1 + int(glm::length(a - b) * 1.5f);
+                        for (int k = 0; k <= steps; k++) {
+                            auto v = glm::mix(a, b, float(k) / steps);
+                            int x = std::clamp(int(v.x + .5f), 0, n - 1), y = std::clamp(int(v.y + .5f), 0, n - 1);
+                            std::memset(&out.rgba[((n - 1 - y) * n + x) * 4], 24, 3);
+                        }
+                    }
+            }
+            text("Tile 1001. " + std::to_string(skipped) +
+                 " outside triangles omitted. Coverage red = multiple hits at a sampled texel.");
+        } else {
+            Channel c;
+            if (!hasTexture(m) || !parseChannel(mode, c) || !channelEnabled(*m.texture, c))
+                return fail("Missing texture or channel");
+            auto& t = *m.texture;
+            for (int row = 0; row < n; row++)
+                for (int col = 0; col < n; col++) {
+                    int x = int((col + .5) * t.width / n), y = t.height - 1 - int((row + .5) * t.height / n);
+                    auto dst = &out.rgba[(row * n + col) * 4];
+                    if (c == Channel::BaseColor)
+                        std::memcpy(dst, &t.pixels[(size_t(y) * t.width + x) * 4], 3);
+                    else {
+                        float values[4] = {};
+                        channelImage(t, c).values(x, y, values);
+                        for (int k = 0; k < 3; k++)
+                            dst[k] = uint8_t(
+                                std::clamp(values[channelFormat(c).components == 1 ? 0 : k], 0.f, 1.f) * 255 + .5f);
+                    }
+                }
+            text(mode + " original " + std::to_string(t.width) + "x" + std::to_string(t.height) +
+                 " preview scaled to square");
+        }
+        if (!image(out)) return fail("Cannot encode UV sheet");
+        return content;
+    }
     if (name == "sculpt_sections") {
         const auto& m = doc_.mesh;
         auto b = m.bounds();
@@ -1472,10 +1547,29 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
         const double stage=argNumber(args,"stage",current);
         const auto goal=argString(args,"goal",previous["goal"].asString());
         const auto note=argString(args,"note");
-        if (!(stage>=1 && stage<=9 && stage<=current+1) || std::floor(stage)!=stage ||
-            goal.empty() || goal.size()>1024 || note.empty() || note.size()>2048)
-            return fail("Provide goal and note. Stages 1..9 advance one at a time.");
-        if (stage > current && (previous["strict"].asBool() || argBool(args, "strict", false))) {
+        auto profile =
+            argString(args, "profile", previous["profile"].isString() ? previous["profile"].asString() : "general");
+        auto stages = argString(args, "stages", previous["stages"].asString());
+        if (profile.empty() || profile.size() > 64 || stages.size() > 2048)
+            return fail("Invalid project profile or stages");
+        if (current > 1 && previous.has("profile") &&
+            (profile != previous["profile"].asString() || stages != previous["stages"].asString()))
+            return fail("Return to stage 1 before changing the workflow");
+        if (stages.empty())
+            stages = profile == "lion"
+                         ? "volumes|proportions|secondary|face|neck|mane|topology|detail|materials"
+                         : "brief|blockout|proportions|construction|topology|UV|materials|motion if required|delivery";
+        std::vector<std::string> names;
+        std::istringstream workflow(stages);
+        std::string title;
+        while (std::getline(workflow, title, '|')) {
+            if (title.empty() || names.size() >= 64) return fail("Provide 1..64 nonempty stage labels");
+            names.push_back(title);
+        }
+        if (!(stage >= 1 && stage <= names.size() && stage <= current + 1) || std::floor(stage) != stage ||
+            goal.empty() || goal.size() > 1024 || note.empty() || note.size() > 2048)
+            return fail("Provide goal and note. Advance one stage at a time within the workflow.");
+        if (profile == "lion" && stage > current && (previous["strict"].asBool() || argBool(args, "strict", false))) {
             for (auto& p : doc_.parts) {
                 auto card = doc_.projectSettings["sculptCards"][std::to_string(p.id)];
                 if (card["name"].asString() != p.name) continue;
@@ -1496,6 +1590,9 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
              !state.checked.count(worst) || argString(args, "next_edit").empty()))
             return fail("Need seven neutral full views, receipt, worst reviewed direction and next_edit");
         Json plan=Json::object();
+        plan.set("profile", profile);
+        plan.set("stages", stages);
+        plan.set("title", names[size_t(stage) - 1]);
         plan.set("strict", strict);
         plan.set("worst", worst);
         plan.set("next_edit", argString(args, "next_edit"));

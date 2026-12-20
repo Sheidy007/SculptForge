@@ -1,5 +1,7 @@
 # Android AI Live / ADB bridge (opt-in sideload builds)
 
+[Импорт GLB, разделение, текстуры и анимация](ASSET_WORKFLOW.md)
+
 [Запись проекта и экспорт MP4 в галерею](PROJECT_FILM.md)
 
 [План работ, критерии проверки и пример для Android MCP Agent](AI_SCULPT_PLAN.md)

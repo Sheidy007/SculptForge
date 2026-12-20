@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "core/Cut.h"
+#include "core/FaceGroups.h"
 #include "core/Parts.h"
 #include "core/SculptReview.h"
+#include "core/Skeleton.h"
+#include "core/TextureTransfer.h"
 #include "core/Tube.h"
 
 namespace sf::forms {
@@ -42,7 +46,209 @@ inline CommandResult add(Document& d, Mesh m, std::string name, std::vector<uint
     d.modified = true;
     return {true, "Created part " + std::to_string(d.activePartInfo().id)};
 }
+inline CommandResult splitCopy(Document& d, Mesh a, Mesh b, const std::string& name) {
+    if (!a.triangleCount() || !b.triangleCount()) return {false, "Both sides must contain geometry"};
+    auto& source = d.activePartInfo();
+    auto previous = source.id;
+    auto shading = source.shading;
+    auto glass = source.glass;
+    auto ai = source.ai;
+    auto baseName = source.name;
+    UndoRecord r;
+    r.label = "Separate copy";
+    r.part = std::make_shared<PartStep>();
+    auto& step = *r.part;
+    step.returnTo = previous;
+    step.hid.push_back(previous);
+    auto put = [&](Mesh piece, const std::string& title) {
+        auto i = d.addPart(std::move(piece), title, false);
+        auto& p = d.parts[i];
+        p.glass = glass;
+        p.shading = shading;
+        p.ai = ai;
+        return i;
+    };
+    int rest = put(std::move(b), baseName + " remainder");
+    step.copies.push_back(d.parts[rest].id);
+    int at = put(std::move(a), name.empty() ? baseName + " piece" : name);
+    step.id = d.parts[at].id;
+    step.at = at;
+    d.activePartInfo().visible = false;
+    d.selectPart(at);
+    Json report = Json::object();
+    report.set("source_hidden", double(previous));
+    report.set("piece", double(step.id));
+    report.set("remainder", double(step.copies[0]));
+    report.set("piece_faces", double(d.mesh.triangleCount()));
+    report.set("remaining_faces", double(d.partMesh(rest).triangleCount()));
+    report.set("uv", d.mesh.hasUvs());
+    report.set("textured", bool(d.mesh.texture));
+    report.set("skin", skinFits(d.mesh));
+    d.undo.push(std::move(r));
+    d.modified = true;
+    return {true, report.dump()};
+}
+inline void separationTools(CommandRegistry& reg) {
+    using T = ParamSpec::Type;
+    reg.add({"part_detach",
+             "Extract one region as two editable parts while hiding the original. Preview first. Triangle comes from "
+             "frame_pick. Does not cap borders.",
+             {{"mode", T::String, "island (connected shell), group, uv, angle, mask or hidden", true},
+              {"triangle", T::Number, "Seed triangle on active part", false},
+              {"angle", T::Number, "Plane grouping tolerance in degrees 1..180", false},
+              {"threshold", T::Number, "Mask mean threshold 0..1", false},
+              {"name", T::String, "New piece name", false},
+              {"preview", T::Bool, "Default true. False commits as a single undo step.", false}},
+             [](Document& d, const Args& a) -> CommandResult {
+                 const auto& m = d.mesh;
+                 if (!d.activePartInfo().visible || d.activePartInfo().moved() || !m.triangleCount() || m.micro ||
+                     m.multires || !m.forgespheres.empty() || !m.tube.empty())
+                     return {false, "Select visible baked mesh in part space first"};
+                 auto mode = argString(a, "mode");
+                 std::vector<uint8_t> keep(m.triangleCount());
+                 if (mode == "hidden")
+                     keep = trianglesIn(m, TriangleSet::Hidden);
+                 else if (mode == "mask") {
+                     double threshold = argNumber(a, "threshold", .5);
+                     if (!(threshold >= 0 && threshold <= 1) || !m.hasMask())
+                         return {false, "Need mask and threshold 0..1"};
+                     for (size_t i = 0; i < keep.size(); i++) {
+                         auto t = m.triangles[i];
+                         keep[i] =
+                             !m.triangleHidden(i) && (m.maskAt(t.x) + m.maskAt(t.y) + m.maskAt(t.z)) / 3.f >= threshold;
+                     }
+                 } else {
+                     double seed = argNumber(a, "triangle", -1), angle = argNumber(a, "angle", 30);
+                     if (!(seed >= 0 && seed < keep.size() && seed == int(seed)) || m.triangleHidden(uint32_t(seed)))
+                         return {false, "Select a visible seed triangle"};
+                     std::vector<uint32_t> labels;
+                     if (mode == "island")
+                         labels = groupsByConnectivity(m);
+                     else if (mode == "uv" && m.hasUvs())
+                         labels = groupsByUvs(m);
+                     else if (mode == "angle" && angle >= 1 && angle <= 180)
+                         labels = groupsByNormals(m, float(angle));
+                     else if (mode == "group" && m.hasFaceGroups())
+                         labels = m.facegroups;
+                     if (labels.size() != keep.size()) return {false, "Missing groups, UVs or invalid mode/angle"};
+                     for (size_t i = 0; i < keep.size(); i++)
+                         keep[i] = !m.triangleHidden(i) && labels[i] == labels[size_t(seed)];
+                 }
+                 auto n = size_t(std::count(keep.begin(), keep.end(), 1));
+                 if (!n || n == keep.size()) return {false, "No separation. Try another region, mask, or part_bisect."};
+                 if (argBool(a, "preview", true)) {
+                     Json info = Json::object();
+                     info.set("selected", double(n));
+                     info.set("remainder", double(keep.size() - n));
+                     info.set("applied", false);
+                     info.set("source_id", double(d.activePartInfo().id));
+                     return {true, info.dump()};
+                 }
+                 if (m.skin && !skinFits(m)) return {false, "Invalid source weights"};
+                 auto build = [&]() {
+                     Mesh piece = extractTriangles(m, keep);
+                     if (m.skin) {
+                         // extractTriangles numbers vertices in first-use triangle/corner order.
+                         auto w = std::make_shared<SkinWeights>();
+                         std::vector<uint8_t> seen(m.vertexCount());
+                         for (size_t i = 0; i < keep.size(); i++)
+                             if (keep[i])
+                                 for (int k = 0; k < 3; k++) {
+                                     auto v = m.triangles[i][k];
+                                     if (seen[v]) continue;
+                                     seen[v] = 1;
+                                     w->joints.push_back(m.skin->weights->joints[v]);
+                                     w->weights.push_back(m.skin->weights->weights[v]);
+                                 }
+                         piece.skin = reskinned(piece, *m.skin, w);
+                     }
+                     return piece;
+                 };
+                 Mesh piece = build();
+                 piece.clearHidden();
+                 for (auto& t : keep)
+                     t = !t;
+                 Mesh rest = build();
+                 if (m.skin && (!skinFits(piece) || !skinFits(rest))) return {false, "Skin transfer failed"};
+                 return splitCopy(d, std::move(piece), std::move(rest), argString(a, "name"));
+             }});
+    reg.add({"part_bisect",
+             "Plane through point; makes two independent closed pieces from a watertight mesh. Original hidden. Caps "
+             "need new UVs. Do before rigging.",
+             {{"point", T::String, "Part-space x,y,z", true},
+              {"normal", T::String, "Plane normal x,y,z", true},
+              {"name", T::String, "Name of positive half", false}},
+             [](Document& d, const Args& a) -> CommandResult {
+                 const auto& m = d.mesh;
+                 if (!d.activePartInfo().visible || d.activePartInfo().moved() || m.skin || m.micro || m.multires ||
+                     !m.tube.empty() || !m.forgespheres.empty() || !m.triangleCount() || m.hasHidden() ||
+                     !isWatertight(m))
+                     return {false, "Use a visible, closed, baked, unrigged mesh without hidden triangles"};
+                 glm::vec3 center, x;
+                 if (!vectorArg(a, "point", center) || !vectorArg(a, "normal", x) || glm::length(x) < 1e-6f)
+                     return {false, "Invalid plane"};
+                 x = glm::normalize(x);
+                 auto y = glm::normalize(glm::cross(x, std::abs(x.y) < .9f ? glm::vec3(0, 1, 0) : glm::vec3(0, 0, 1)));
+                 auto z = glm::cross(x, y);
+                 auto b = m.bounds();
+                 float scale = glm::length(b.extent());
+                 if (!(scale > 0 && std::abs(glm::dot(center - b.center(), x)) < scale))
+                     return {false, "Plane outside bounds"};
+                 center = b.center() + x * glm::dot(center - b.center(), x);
+                 glm::mat4 view = glm::mat4(glm::transpose(glm::mat3(x, y, z)) / scale);
+                 view[3] = glm::vec4(-glm::mat3(view) * center, 1);
+                 Mesh halves[2];
+                 std::string error;
+                 for (int k = 0; k < 2; k++) {
+                     std::vector<glm::dvec2> region;
+                     if (!cutRegion(CutShape::Line, {{0, -1}, {0, 1}}, bool(k), false, region, error) ||
+                         !cutMesh(m, view, region, CutMode::Away, 0, halves[k], error) || !isWatertight(halves[k]))
+                         return {false, "Both halves must be closed. " + error};
+                 }
+                 return splitCopy(d, std::move(halves[0]), std::move(halves[1]), argString(a, "name"));
+             }});
+    reg.add({"part_join_copy",
+             "Join only the specified visible IDs; all other parts stay untouched. Shared atlas retained; different "
+             "textures require repack=true. No welding or boolean. Originals hidden.",
+             {{"ids", T::String, "Space separated part IDs, include active", true},
+              {"repack", T::Bool, "Allow new UVs and composite material transfer", false},
+              {"name", T::String, "New name", false}},
+             [](Document& d, const Args& a) -> CommandResult {
+                 std::istringstream input(argString(a, "ids"));
+                 std::vector<uint32_t> hide;
+                 std::vector<const Mesh*> parts;
+                 std::string token;
+                 while (input >> token) {
+                     char* end = nullptr;
+                     auto raw = std::strtoull(token.c_str(), &end, 10);
+                     if (*end || !raw || raw > UINT32_MAX || std::find(hide.begin(), hide.end(), raw) != hide.end())
+                         return {false, "Invalid or duplicate part ID"};
+                     auto id = uint32_t(raw);
+                     int i = d.partIndex(id);
+                     if (i < 0 || !d.parts[i].visible || d.parts[i].moved() || d.partMesh(i).skin ||
+                         d.partMesh(i).multires || d.partMesh(i).micro || !d.partMesh(i).triangleCount())
+                         return {false, "Join unrigged visible meshes in part space before subdivision"};
+                     hide.push_back(id);
+                     parts.push_back(&d.partMesh(i));
+                 }
+                 if (parts.size() < 2 || std::find(hide.begin(), hide.end(), d.activePartInfo().id) == hide.end())
+                     return {false, "Include active and at least one other part"};
+                 bool same = std::all_of(parts.begin(), parts.end(),
+                                         [&](const Mesh* m) { return m->texture == parts.front()->texture; });
+                 if (!same && !argBool(a, "repack", false))
+                     return {false, "Different textures. Confirm repack for new UVs or keep parts separate."};
+                 Mesh out = mergeMeshes(parts);
+                 std::string error;
+                 if (same) {
+                     out.texture = parts.front()->texture;
+                     out.paintToTexture = parts.front()->paintToTexture;
+                 } else if (!carryMergedTextures(parts, out, error))
+                     return {false, "Texture transfer failed: " + error};
+                 return add(d, std::move(out), argString(a, "name", "Assembly"), hide);
+             }});
+}
 inline void install(CommandRegistry& reg) {
+    separationTools(reg);
     using T = ParamSpec::Type;
     reg.add({"sculpt_landmark",
              "Add one observation on a calibrated plane. Distinct observations stay independent.",

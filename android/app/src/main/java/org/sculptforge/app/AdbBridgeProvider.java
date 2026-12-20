@@ -146,6 +146,14 @@ public final class AdbBridgeProvider extends ContentProvider {
 
     @Override public synchronized Bundle call(String method, String arg, Bundle extras) {
         requireShell();
+        if ("model_path".equals(method) || "remove_model".equals(method)) {
+            if (!validModelName(arg)) return result("error", "invalid GLB name");
+            if (uploading) return result("busy", "upload in progress");
+            File f = new File(inbox(), arg);
+            if (!f.isFile()) return result("error", "GLB not found");
+            if ("remove_model".equals(method)) return f.delete() ? result("cleared", null) : result("error", "cannot remove GLB");
+            return result("ready", f.getAbsolutePath());
+        }
         if ("image_path".equals(method)) {
             if (!validImageName(arg)) return result("error", "invalid image name");
             File f = new File(inbox(), arg);
@@ -339,21 +347,26 @@ public final class AdbBridgeProvider extends ContentProvider {
     // reference_add / texture_project policy still governs opening the image.
     private File inbox() { return new File(getContext().getCacheDir(), "adb-reference-inbox"); }
 
+    private static boolean validModelName(String name) {
+        return name != null && name.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,63}[.]glb");
+    }
+
     private static boolean validImageName(String name) {
         return name != null && name.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,63}\\.(png|jpg|jpeg)");
     }
 
     private ParcelFileDescriptor openImageUpload(String name) throws FileNotFoundException {
-        if (!validImageName(name)) throw new FileNotFoundException("invalid input image name");
+        final boolean model = validModelName(name);
+        if (!model && !validImageName(name)) throw new FileNotFoundException("invalid input name");
         if (uploading) throw new FileNotFoundException("another image upload is in progress");
         File dir = inbox();
         if (!dir.isDirectory() && !dir.mkdirs()) throw new FileNotFoundException("cannot create inbox");
         File[] files = dir.listFiles();
         if (files == null) throw new FileNotFoundException("cannot list inbox");
         int count = 0;
-        for (File f : files) if (validImageName(f.getName())) ++count;
+        for (File f : files) if (model ? validModelName(f.getName()) : validImageName(f.getName())) ++count;
         File dest = new File(dir, name);
-        if (count >= MAX_UPLOADS || dest.exists()) throw new FileNotFoundException("inbox full or name exists");
+        if (count >= (model ? 2 : MAX_UPLOADS) || dest.exists()) throw new FileNotFoundException("inbox full or name exists");
         final ParcelFileDescriptor[] pipe;
         try { pipe = ParcelFileDescriptor.createReliablePipe(); }
         catch (IOException e) { throw new FileNotFoundException(e.getMessage()); }
@@ -369,11 +382,17 @@ public final class AdbBridgeProvider extends ContentProvider {
                     int n;
                     while ((n = in.read(buf)) != -1) {
                         total += n;
-                        if (total > MAX_UPLOAD) throw new IOException("image exceeds 32 MiB");
+                        if (total > (model ? MAX_UPLOAD * 4 : MAX_UPLOAD)) throw new IOException("upload too large");
                         out.write(buf, 0, n);
                     }
                     pipe[0].checkError();
                     if (total == 0) throw new IOException("empty image");
+                }
+                if (model) {
+                    try (java.io.RandomAccessFile file = new java.io.RandomAccessFile(temp, "r")) {
+                        if (file.readInt() != 0x676c5446 || Integer.reverseBytes(file.readInt()) != 2 ||
+                            Integer.reverseBytes(file.readInt()) != file.length()) throw new IOException("invalid GLB header");
+                    }
                 }
                 if (dest.exists() || !temp.renameTo(dest)) throw new IOException("cannot commit upload");
             } catch (IOException e) {

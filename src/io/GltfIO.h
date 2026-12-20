@@ -10,6 +10,7 @@
 #include <string>
 
 namespace sf {
+class Json;
 
 // Writes a binary glTF 2.0 (.glb). The base shape (all layers at zero) is the
 // mesh; each sculpt layer becomes a morph target with its current weight as
@@ -23,7 +24,7 @@ bool saveGlb(const std::string& path, const Mesh& mesh, const std::string& name,
 // baked face take) becomes a glTF animation on the morph target weights of
 // every object with layers of those names (other targets keyed at 0).
 bool saveGlb(const std::string& path, const std::vector<MeshObjectRef>& objects, const std::string& sceneName,
-             std::string& error, const MorphAnimation* animation = nullptr);
+             std::string& error, const MorphAnimation* animation = nullptr, const Json* rigClip = nullptr);
 
 // Reads .glb or .gltf (embedded/data-URI or external buffers). All triangle
 // primitives in the default scene are merged with their node transforms

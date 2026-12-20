@@ -513,6 +513,47 @@ void registerTextureCommands(CommandRegistry& reg) {
                  return {true, "Saved the " + sizeLabel(*doc.mesh.texture) + " texture to " + path};
              }});
 
+    reg.add({"texture_map_import",
+             "Load one aligned PBR image into the Base of an existing texture. Keeps layers and other channels. RGB "
+             "normals use OpenGL +Y.",
+             {{"path", T::String, "PNG/JPEG matching base color dimensions", true},
+              {"channel", T::String, "roughness, metallic, normal, ao, emissive, opacity or height", true},
+              {"component", T::String, "Scalar source r, g or b (ORM uses r for AO, g roughness, b metallic)", false}},
+             [](Document& d, const Args& a) -> CommandResult {
+                 auto& m = d.mesh;
+                 Channel c;
+                 if (!hasTexture(m) || !m.hasUvs()) return {false, "Create or import a base texture with UVs first"};
+                 if (!parseChannel(argString(a, "channel"), c) || c == Channel::BaseColor)
+                     return {false, "Use texture_import for base color; select a material channel"};
+                 auto component = argString(a, "component", "r");
+                 if ((component != "r" && component != "g" && component != "b") ||
+                     (channelFormat(c).components > 1 && a.contains("component")))
+                     return {false, "Component applies to scalar maps only"};
+                 const std::string filename = argString(a, "path");
+                 std::string error;
+                 auto source = makeTexture(1, 1);
+                 if (!loadTextureFile(*source, filename, error)) return {false, error};
+                 if (m.texture->width != source->width || m.texture->height != source->height)
+                     return {false, "Map dimensions must match the base texture"};
+                 UndoRecord r = captureTexture(m, "Import material channel");
+                 auto& t = *m.texture;
+                 setChannelEnabled(t, c, true);
+                 auto& dst = t.channels[size_t(c)].base;
+                 int offset = component == "g" ? 1 : component == "b" ? 2 : 0;
+                 for (int y = 0; y < t.height; y++)
+                     for (int x = 0; x < t.width; x++) {
+                         auto p = &source->pixels[4 * (size_t(y) * t.width + x)];
+                         float value[4] = {float(p[offset]) / 255.f, float(p[1]) / 255.f, float(p[2]) / 255.f, 1};
+                         dst.setValues(x, y, value);
+                     }
+                 compositeChannel(t, c, 0, 0, t.width, t.height);
+                 t.markAllDirty();
+                 m.facesDirty = true;
+                 finishTextureUndo(r, m);
+                 d.undo.push(std::move(r));
+                 d.modified = true;
+                 return {true, std::string("Imported ") + channelFormat(c).id};
+             }});
     reg.add({"texture_import",
              "Load an image (PNG, JPEG, TGA, ...) as the active Part's texture (undoable; its layers are replaced; up to 16384 pixels, a PNG is read row by row). "
              "The image is laid on the UVs as it is (v = 0 at the bottom of the image).",

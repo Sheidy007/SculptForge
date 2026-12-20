@@ -4,8 +4,11 @@
 
 #include "core/Commands.h"
 #include "core/Json.h"
+#include "core/MeshCheck.h"
 #include "core/Multires.h"
 #include "core/SculptForms.h"
+#include "core/Skeleton.h"
+#include "core/Texture.h"
 #include <algorithm>
 
 #include <cmath>
@@ -51,6 +54,84 @@ void registerAgentTools(CommandRegistry& reg) {
     using T = ParamSpec::Type;
     CommandRegistry* registry = &reg; // (the registry outlives its commands)
 
+    reg.add({"asset_check",
+             "Non-destructive technical checks for any active mesh. UV sampling covers tile 1001 only. Open boundaries "
+             "and mirrored UVs may be intentional.",
+             {{"stretch", T::Number, "Warn on UV singular-value ratio above this (default 4).", false},
+              {"slender", T::Number, "Triangle quality below this (default 0.03).", false}},
+             [](Document& d, const Args& a) -> CommandResult {
+                 auto& m = d.mesh;
+                 if (!m.triangleCount()) return {false, "Select a mesh"};
+                 double stretch = argNumber(a, "stretch", 4), slender = argNumber(a, "slender", .03);
+                 if (!(stretch >= 1 && stretch <= 10000 && slender >= 0 && slender <= 1))
+                     return {false, "Invalid limits"};
+                 Json out = Json::object(), issues = Json::object();
+                 auto report = checkMesh(m);
+                 for (int k = 0; k < kMeshIssueCount; k++)
+                     issues.set(meshIssueName(MeshIssue(k)), double(report.count[k]));
+                 out.set("mesh", issues);
+                 out.set("quads", double(m.quadCount()));
+                 out.set("has_uv", m.hasUvs());
+                 out.set("texture", bool(m.texture));
+                 out.set("sculpt_layers", int(m.layers.size()));
+                 out.set("skin", m.skin ? (skinFits(m) ? "fits" : "invalid") : "none");
+                 int thin = 0, stretched = 0, collapsed = 0, negative = 0, outside = 0;
+                 constexpr int side = 512;
+                 std::vector<uint8_t> hits(side * side);
+                 int covered = 0, overlaps = 0;
+                 uint64_t budget = 0;
+                 for (size_t i = 0; i < m.triangles.size(); i++) {
+                     auto t = m.triangles[i];
+                     glm::dvec3 e = m.positions[t.y] - m.positions[t.x], f = m.positions[t.z] - m.positions[t.x];
+                     double area = glm::length(glm::cross(e, f)), ee = glm::dot(e, e), ff = glm::dot(f, f),
+                            ef = glm::dot(e, f);
+                     if (area <= 0 || 2 * std::sqrt(3.) * area < slender * (2 * ee + 2 * ff - 2 * ef)) ++thin;
+                     if (!m.hasUvs()) continue;
+                     auto x = m.uvs[3 * i], y = m.uvs[3 * i + 1], z = m.uvs[3 * i + 2];
+                     glm::dvec2 u = y - x, v = z - x;
+                     double det = u.x * v.y - u.y * v.x;
+                     if (det < 0) ++negative;
+                     if (!(std::abs(det) > 1e-14 && area > 0)) {
+                         ++collapsed;
+                         continue;
+                     }
+                     // trace(J^T J) / |det J| = sigma_max/sigma_min + its reciprocal.
+                     double ratio =
+                         (ff * glm::dot(u, u) + ee * glm::dot(v, v) - 2 * ef * glm::dot(u, v)) / (area * std::abs(det));
+                     if (ratio > stretch + 1 / stretch) ++stretched;
+                     auto lo = glm::min(x, glm::min(y, z)), hi = glm::max(x, glm::max(y, z));
+                     if (!(lo.x >= 0 && lo.y >= 0 && hi.x <= 1 && hi.y <= 1)) {
+                         ++outside;
+                         continue;
+                     }
+                     budget += uint64_t((2 + side * (hi.x - lo.x)) * (2 + side * (hi.y - lo.y)));
+                     if (budget <= 64000000)
+                         rasterizeUvTriangle(x, y, z, side, side, [&](int col, int row, float, float, float) {
+                             auto& n = hits[row * side + col];
+                             if (!n)
+                                 ++covered;
+                             else if (n == 1)
+                                 ++overlaps;
+                             if (n < 2) ++n;
+                         });
+                 }
+                 out.set("thin_triangles", thin);
+                 out.set("quality_below", slender);
+                 if (m.hasUvs()) {
+                     out.set("uv_ratio_above", stretch);
+                     out.set("uv_stretched", stretched);
+                     out.set("uv_collapsed_or_zero_area", collapsed);
+                     out.set("uv_negative_orientation", negative);
+                     out.set("outside_tile", outside);
+                     if (budget <= 64000000) {
+                         out.set("sample_side", side);
+                         out.set("covered_pixels", covered);
+                         out.set("overlap_pixels", overlaps);
+                     } else
+                         out.set("coverage_skipped", "Raster budget exceeded");
+                 }
+                 return {true, out.dump()};
+             }});
     reg.add({"blockout",
              "Block out a form in one call: a Forge Sphere armature (root, limbs, head...) skinned into a sculptable "
              "Part. Each sphere is \"x,y,z,radius,parent\" (parent = the index of an earlier sphere in this list; the "

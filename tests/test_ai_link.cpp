@@ -35,6 +35,10 @@
 #endif
 
 #include "core/SculptReview.h"
+#include "core/Skeleton.h"
+#include "core/Texture.h"
+#include <cstdlib>
+#include <iostream>
 using namespace sf;
 using namespace sf::link;
 
@@ -967,6 +971,122 @@ TEST(ai_link_local_workspace_policy) {
     CHECK(p.classify(reg.find("save_project"), "save_project", {{"path", std::string("lion.sfproj")}}).verdict == AiVerdict::Deny);
     CHECK(p.classify(reg.find("save_project"), "save_project", {{"path", std::string("../other.sfproj")}}).verdict == AiVerdict::Deny);
     CHECK(p.classify(reg.find("reference_add"), "reference_add", {{"path", p.localReferenceDir + "/lion.png"}}).verdict == AiVerdict::Allow);
+    CHECK(p.classify(reg.find("part_append"), "part_append", {{"path", p.localReferenceDir + "/robot.glb"}}).verdict == AiVerdict::Allow);
+    CHECK(p.classify(reg.find("part_append"), "part_append", {{"path", p.localReferenceDir + "/robot.obj"}}).verdict == AiVerdict::Deny);
+    CHECK(p.classify(reg.find("texture_import"), "texture_import", {{"path", p.localReferenceDir + "/albedo.png"}})
+              .verdict == AiVerdict::Allow);
+    CHECK(p.classify(reg.find("texture_map_import"), "texture_map_import", {{"path", std::string("../outside.png")}})
+              .verdict == AiVerdict::Deny);
+    CHECK(p.classify(reg.find("brush_save"), "brush_save", {{"path", std::string("custom.sfbrush")}}).verdict ==
+          AiVerdict::Allow);
+    std::ofstream(p.localWorkspace + "/custom.sfbrush") << "existing";
+    CHECK(p.classify(reg.find("brush_save"), "brush_save", {{"path", std::string("custom.sfbrush")}}).verdict ==
+          AiVerdict::Deny);
     CHECK(p.classify(reg.find("save_project"), "save_project", {{"path", p.localReferenceDir + "/bad.sfproj"}}).verdict == AiVerdict::Deny);
     std::filesystem::remove_all(d);
+}
+TEST(animated_asset_roundtrip) {
+    auto dir = scratchDir("sf_animated_asset");
+    CommandRegistry reg;
+    Document d;
+    auto run = [&](const std::string& name, const Args& args = Args{}) {
+        auto result = reg.execute(d, name, args);
+        if (!result.ok) std::cerr << name << " " << result.message << "\n";
+        CHECK(result.ok);
+    };
+    run("new_head");
+    run("uv_auto", {{"resolution", 512.0}});
+    run("asset_check");
+    run("texture_create", {{"size", std::string("1k")}});
+    run("paint_gradient", {{"color", std::string("#16616b")}, {"to", std::string("#c3efe8")}});
+    run("texture_export", {{"path", dir + "/base.png"}});
+    run("texture_import", {{"path", dir + "/base.png"}});
+    run("texture_map_import",
+        {{"path", dir + "/base.png"}, {"channel", std::string("roughness")}, {"component", std::string("g")}});
+    CHECK(channelEnabled(*d.mesh.texture, Channel::Roughness));
+    CHECK(undoOnce(d) && !channelEnabled(*d.mesh.texture, Channel::Roughness));
+    CHECK(redoOnce(d) && channelEnabled(*d.mesh.texture, Channel::Roughness));
+    run("brush_create", {{"name", std::string("Fine ceramic")}, {"hardness", 0.35}});
+    run("brush_save", {{"path", dir + "/detail.sfbrush"}});
+    run("brush_load", {{"path", dir + "/detail.sfbrush"}});
+    run("face_shapes_generate");
+    CHECK(d.mesh.layers.size() == 52);
+    run("face_take_bake",
+        {{"frames",
+          std::string(
+              R"([{"t":0,"weights":{}},{"t":650,"weights":{"mouthSmileLeft":0.6,"mouthSmileRight":0.6}},{"t":800,"weights":{"eyeBlinkLeft":1,"eyeBlinkRight":1}},{"t":950,"weights":{}},{"t":1400,"weights":{"jawOpen":0.35}},{"t":2000,"weights":{}}])")}});
+    CHECK(!reg.execute(d, "skeleton_bind", {{"joints", std::string("Root,0,0,0,0,1")}}).ok);
+    run("skeleton_bind", {{"joints", std::string("Neck,-1,0,-0.14,0,0.024|Head,0,0,-0.045,0,0.14")}});
+    auto head = double(d.activePartInfo().id);
+    CHECK(skinFits(d.mesh));
+    CHECK(undoOnce(d) && !d.mesh.skin);
+    CHECK(redoOnce(d) && skinFits(d.mesh));
+    d.selectPart(1);
+    run("skeleton_bind", {{"source_id", head}, {"rigid", std::string("Head")}});
+    CHECK(skeletonParts(d).size() == 2);
+    d.selectPart(0);
+    auto key = [&](double t) { run("skeleton_clip", {{"action", std::string("key")}, {"time", t}}); };
+    key(0);
+    run("skeleton_pose", {{"joint", std::string("Head")}, {"rotate", std::string("0,24,0")}, {"set", true}});
+    key(1);
+    CHECK(!reg.execute(d, "export_glb", {{"path", dir + "/invalid.glb"}, {"rig", true}}).ok);
+    run("skeleton_reset");
+    key(2);
+    run("skeleton_clip", {{"action", std::string("sample")}, {"time", 0.5}});
+    CHECK(std::abs(glm::degrees(glm::angle(d.mesh.skin->pose[1])) - 12) < 0.01f);
+    run("skeleton_reset");
+    std::string err;
+    CHECK(saveProject(dir + "/sample.sfproj", d, err));
+    Document restored;
+    CHECK(loadProject(dir + "/sample.sfproj", restored, err));
+    CHECK(skeletonParts(restored).size() == 2);
+    auto result = reg.execute(restored, "export_glb", {{"path", dir + "/sample.glb"}, {"rig", true}});
+    if (!result.ok) std::cerr << result.message << "\n";
+    CHECK(result.ok);
+    std::ifstream f(dir + "/sample.glb", std::ios::binary);
+    uint32_t h[5]{};
+    f.read(reinterpret_cast<char*>(h), sizeof(h));
+    CHECK(h[3] > 0 && h[3] < 4000000);
+    std::string text(h[3], ' ');
+    f.read(text.data(), text.size());
+    Json json;
+    CHECK(Json::parse(text, json, err));
+    CHECK(json["skins"][0]["joints"].size() == 2);
+    CHECK(json["animations"][0]["channels"].size() >= 3);
+    CHECK(json["images"].size() >= 2);
+    CHECK(json["meshes"][0]["primitives"][0]["attributes"].has("JOINTS_0"));
+    CHECK(json["meshes"][0]["primitives"][0]["attributes"].has("WEIGHTS_0"));
+    if (std::getenv("SF_KEEP_TEST_ASSET"))
+        std::cerr << "Saved fixture in " << dir << "\n";
+    else
+        std::filesystem::remove_all(dir);
+}
+
+#include "core/Cut.h"
+TEST(asset_separation) {
+    CommandRegistry reg;
+    Document d;
+    auto run = [&](const std::string& name, const Args& a = Args{}) {
+        auto res = reg.execute(d, name, a);
+        if (!res.ok) std::cerr << name << " " << res.message << "\n";
+        CHECK(res.ok);
+    };
+    run("new_sphere", {{"subdivisions", 2.0}});
+    run("part_bisect", {{"normal", std::string("1,0,0")}, {"point", std::string("0.123,0,0")}});
+    CHECK(d.partCount() == 3 && !d.parts[0].visible && isWatertight(d.partMesh(1)) && isWatertight(d.partMesh(2)));
+    CHECK(undoOnce(d) && d.partCount() == 1 && d.parts[0].visible);
+    CHECK(redoOnce(d) && d.partCount() == 3);
+    run("part_join_copy", {{"ids", std::to_string(d.parts[1].id) + " " + std::to_string(d.parts[2].id)}});
+    CHECK(d.partCount() == 4);
+    run("uv_auto", {{"resolution", 512.0}});
+    run("texture_create", {{"size", std::string("1k")}});
+    run("skeleton_bind", {{"joints", std::string("Base,-1,0,0,0,1")}});
+    Args a = {{"mode", std::string("island")}, {"triangle", 0.0}};
+    run("part_detach", a);
+    CHECK(d.partCount() == 4);
+    a["preview"] = false;
+    run("part_detach", a);
+    CHECK(d.partCount() == 6 && d.mesh.hasUvs() && d.mesh.texture && skinFits(d.mesh) && skinFits(d.partMesh(4)));
+    CHECK(undoOnce(d) && d.partCount() == 4 && d.parts[3].visible);
+    CHECK(redoOnce(d) && d.partCount() == 6);
 }

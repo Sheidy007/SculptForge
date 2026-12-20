@@ -36,7 +36,8 @@ struct State {
         auto key = film::sceneKey(d) + "|" + std::to_string(d.activePartInfo().id) + "|" +
                    std::to_string(d.activeLayer) + "|" + std::to_string(d.mesh.activePaintLayer) + "|" +
                    calibration(d) + "|" + d.projectSettings["sculptPlan"].dump() + "|" +
-                   d.projectSettings["sculptCards"].dump();
+                   d.projectSettings["sculptCards"].dump() + "|" + d.projectSettings["boneClip"].dump() + "|" +
+                   d.projectSettings["face_animation"].dump();
         for (auto& r : d.references)
             key += ":" + std::to_string(reinterpret_cast<uintptr_t>(r.image.get()));
         for (auto& p : d.parts)

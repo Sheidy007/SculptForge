@@ -570,7 +570,10 @@ CommandRegistry::CommandRegistry() {
          "morph targets (blend shapes). UVs are kept and Part textures are embedded. A baked face take "
          "(face_take_bake) becomes an animation of the morph target weights.",
          {{"path", T::String, "Output .glb path (UTF-8).", true},
-          {"only_active", T::Bool, "Export only the active Part (shown or not), not every visible Part. Default false.", false}},
+          {"rig", T::Bool, "Include skin, joints and project rotation clip. Use skeleton_reset before exporting.",
+           false},
+          {"only_active", T::Bool, "Export only the active Part (shown or not), not every visible Part. Default false.",
+           false}},
          [](Document& doc, const Args& a) -> CommandResult {
              std::string path = argString(a, "path");
              std::string err;
@@ -578,7 +581,9 @@ CommandRegistry::CommandRegistry() {
              if (objects.empty()) return {false, "Nothing visible to export"};
              MorphAnimation take;
              const bool animated = bakedFaceAnimation(doc, take);
-             if (!saveGlb(path, objects, doc.assetName(), err, animated ? &take : nullptr)) return {false, err};
+             if (!saveGlb(path, objects, doc.assetName(), err, animated ? &take : nullptr,
+                          argBool(a, "rig", false) ? &doc.projectSettings["boneClip"] : nullptr))
+                 return {false, err};
              return {true, "Exported " + path + objectCountText(objects) + (animated ? " with the take '" + take.name + "'" : "")};
          }});
 
