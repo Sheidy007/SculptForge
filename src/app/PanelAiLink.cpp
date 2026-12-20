@@ -20,6 +20,7 @@
 #include "app/ProjectFilm.h"
 #include "core/MemoryGuard.h"
 #include "core/SculptReview.h"
+#include "core/SculptWorkspace.h"
 #include "core/Texture.h"
 #include <map>
 
@@ -305,6 +306,8 @@ struct App::AiLinkState {
         double nextAt = 0.0;
     };
     std::optional<Sequence> sequence;
+    double sceneDeadline = 0, nextTrim = 0;
+    std::string lastTrimmed;
     std::optional<link::AiLinkCall> queued; // one frame to display the next real operation before executing
     std::string activity;
     bool activityError = false;
@@ -680,7 +683,28 @@ void App::pollAiLink() {
         redrawIn(0.0);
         return;
     }
+    if (s.session->authorizedLocal() && !s.running && !s.sequence && !commandRunning() &&
+        !doc_.sculptor.strokeActive() && !solverBusy() && doc_.partCount() > 1 && seconds() >= s.nextTrim) {
+        s.nextTrim = seconds() + 10;
+        auto available = availableMemoryBytesCached();
+        if (inBackground_ || (available && available < (size_t(1024) << 20))) {
+            s.snapshot(doc_);
+            if (s.lastTrimmed != s.review.token()) {
+                workspace::trimInactive(doc_, {});
+                s.lastTrimmed = s.review.token();
+            }
+        }
+    }
     if (s.queued && !s.confirm && !s.running) {
+        if (s.sceneDeadline && commandRunning()) { redrawIn(.05); return; }
+        if (s.sceneDeadline > seconds()) {
+            s.snapshot(doc_);
+            if (argString(s.queued->args, "if_version") == s.review.token()) {
+                redrawIn(.05);
+                return;
+            }
+        }
+        s.sceneDeadline = 0;
         auto call = std::move(*s.queued);
         s.queued.reset();
         aiLinkExecute(call);
@@ -805,7 +829,13 @@ void App::pollAiLink() {
 }
 
 void App::aiLinkQueue(const link::AiLinkCall& call) {
-    if (!aiPresentationMode()) { aiLinkExecute(call); return; }
+    aiLink_->sceneDeadline = 0;
+    if (call.name == "viewport_multiview" && aiLink_->session->authorizedLocal() &&
+        call.args.contains("if_version") && !call.args.contains("recent") && !call.args.contains("framing")) {
+        double wait = argNumber(call.args, "wait_ms", 0);
+        if (wait > 0 && wait <= 5000) aiLink_->sceneDeadline = seconds() + wait * .001;
+    }
+    if (!aiPresentationMode() && !aiLink_->sceneDeadline) { aiLinkExecute(call); return; }
     aiLink_->activity = activityLabel(call);
     aiLink_->activityError = false;
     aiLink_->queued = call;

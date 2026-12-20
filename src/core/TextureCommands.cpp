@@ -165,6 +165,46 @@ float exposure(const Image& image) {
     return weight ? float(std::exp(sum / weight)) : 0;
 }
 
+// Estimate a smooth achromatic lighting field in log space. Keep detail and
+// hue, ignore clipped pixels, alpha-weight support, and bound shadow lift.
+struct LightField {
+    static constexpr int N = 24;
+    float grid[N][N]{};
+    void estimate(const Image& image, float amount) {
+        double sums[N][N]{}, weights[N][N]{}, all = 0, count = 0;
+        for (int y = 0; y < image.height; y += std::max(1, image.height / 512))
+            for (int x = 0; x < image.width; x += std::max(1, image.width / 512)) {
+                const auto* p = image.rgba.data() + 4 * (size_t(y) * image.width + x);
+                float l = .2126f * p[0] + .7152f * p[1] + .0722f * p[2];
+                if (!p[3] || l < 8 || l > 246) continue;
+                int i = y * N / image.height, j = x * N / image.width;
+                double v = p[3] * std::log(l);
+                all += v;
+                count += p[3];
+                sums[i][j] += v;
+                weights[i][j] += p[3];
+            }
+        if (!count) return;
+        for (int y = 0; y < N; ++y)
+            for (int x = 0; x < N; ++x) {
+                double sum = 0, w = 0;
+                for (int i = 0; i < N; ++i)
+                    for (int j = 0; j < N; ++j) {
+                        double k = std::exp(-((x - j) * (x - j) + (y - i) * (y - i)) / 18.);
+                        sum += k * sums[i][j];
+                        w += k * weights[i][j];
+                    }
+                if (w > 1) grid[y][x] = std::clamp(std::exp(amount * (all / count - sum / w)), .55, 1.8) - 1;
+            }
+    }
+    float at(glm::vec2 uv) const {
+        auto p = glm::clamp(uv * float(N) - .5f, 0.f, float(N - 1));
+        int x = std::min(N - 2, int(p.x)), y = std::min(N - 2, int(p.y));
+        return 1 + glm::mix(glm::mix(grid[y][x], grid[y][x + 1], p.x - x),
+                            glm::mix(grid[y + 1][x], grid[y + 1][x + 1], p.x - x), p.y - y);
+    }
+};
+
 CommandResult projectTexture(Document& doc, const Args& a) {
     Mesh& m = doc.mesh;
     if (!m.hasUvs() || !m.triangleCount()) return {false, kNoUvs};
@@ -229,6 +269,11 @@ CommandResult projectTexture(Document& doc, const Args& a) {
         const float distance = 2 * glm::length(m.bounds().extent());
         if (!(distance > 0 && std::isfinite(distance) && std::isfinite(glm::determinant(inv))))
             return {false, "Invalid Part transform or extent"};
+        float amount = argNumber(a, "delight", 0);
+        if (!(amount >= 0 && amount <= 1)) return {false, "delight must be in 0..1"};
+        std::vector<LightField> fields(refs.size());
+        if (amount > 0)
+            for (size_t i=0; i<refs.size(); ++i) fields[i].estimate(*refs[i].r->image, amount);
         std::vector<float> gain(refs.size(), 1);
         if (argBool(a, "balance", false)) {
             float target = exposure(*refs.front().r->image);
@@ -282,7 +327,7 @@ CommandResult projectTexture(Document& doc, const Args& a) {
                     std::abs(hit.t - ray) > std::max(ray, distance) * 1e-5f)
                     continue;
                 float weight = facing * facing * color.w;
-                rgb += gain[i] * weight * glm::vec3(color);
+                rgb += (amount > 0 ? fields[i].at(uv) : 1.f) * gain[i] * weight * glm::vec3(color);
                 total += weight;
                 alpha = std::max(alpha, color.w * std::min(1.f, facing * 5));
             }
@@ -367,7 +412,6 @@ CommandResult projectTexture(Document& doc, const Args& a) {
     if (painted) extendProjection(coverage, pixels);
     return commit(std::move(pixels), painted, view);
 }
-
 
 } // namespace
 
@@ -650,6 +694,7 @@ void registerTextureCommands(CommandRegistry& reg) {
     reg.add({"texture_views",
              "Bake calibrated scene images to a new UV layer with masks, self-occlusion and view-angle blending.",
              {{"indices", T::String, "Space-separated reference indices (1..3)", true},
+              {"delight", T::Number, "Local light compensation 0..1. Start at 0.4 for uneven lighting.", false},
               {"balance", T::Bool, "Match exposure to the first image using bounded luminance gains.", false},
               {"size", T::String, "1024, 2048 or 4096 with available memory", false},
               {"layer", T::String, "Layer name", false},

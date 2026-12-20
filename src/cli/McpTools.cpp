@@ -811,6 +811,7 @@ Json mcpLiveTools() {
          {"base_frame",
           schemaProp("string", "Single preview only. Empty for full base, then pass previous frame_id to receive an "
                                "exact changed crop in full frame pixel coordinates. No inspection credit.")},
+         {"wait_ms", schemaProp("number", "Hold an unchanged local preview until the scene changes, up to 5000 ms.")},
          {"if_version", schemaProp("string", "Skip unchanged preview for identical settings; no inspection credit.")},
          {"recent", schemaProp("number", "Android: last 1..3 recorded edits instead of camera presets.")},
          {"center", schemaProp("string", "World x,y,z for a close-up with radius.")},

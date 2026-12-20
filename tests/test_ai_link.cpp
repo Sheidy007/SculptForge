@@ -1136,7 +1136,8 @@ TEST(sculpt_review_forms_workspace) {
     d.mesh.mask.assign(d.mesh.vertexCount(), 1.f);
     CHECK(!reg.execute(d, "texture_views", {{"indices", std::string("0 1")}}).ok);
     d.mesh.mask.clear();
-    CHECK(reg.execute(d, "texture_views", {{"indices", std::string("0 1")}}).ok);
+    CHECK(!reg.execute(d, "texture_views", {{"indices", std::string("0 1")}, {"delight", 2.}}).ok);
+    CHECK(reg.execute(d, "texture_views", {{"indices", std::string("0 1")}, {"delight", .5}, {"balance", true}}).ok);
     CHECK(d.mesh.texture != nullptr);
 }
 
