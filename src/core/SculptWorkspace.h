@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "core/MemoryGuard.h"
+#include "core/Noise.h"
 #include "core/SculptForms.h"
 #include "core/Voxel.h"
 #include <sstream>
@@ -241,8 +242,8 @@ inline CommandResult surfaceLayer(Document& d, const Args& a, bool fit) {
                                              "rock", "fabric", "weld",   "scratches", "wear"};
     float scale = argNumber(a, "scale", 0), strength = argNumber(a, "amount", 0), angle = argNumber(a, "angle", 0);
     float extent = glm::length(src.bounds().extent());
-    if (!(scale > 0 && scale <= extent * 2 && std::abs(strength) > 0 && std::isfinite(angle) &&
-          std::abs(strength) <= (fit ? 1.f : scale * .25f)) ||
+    if (!(scale > 0 && std::isfinite(extent) && (fit || scale >= extent * 1e-6f) && scale <= extent * 2 &&
+          std::abs(strength) > 0 && std::isfinite(angle) && std::abs(strength) <= (fit ? 1.f : scale * .25f)) ||
         (!fit && !types.count(pattern)))
         return {false, "Use positive scale and amount <= scale/4 (fit: 0..1). Check pattern name"};
     glm::vec3 center(0);
@@ -263,6 +264,7 @@ inline CommandResult surfaceLayer(Document& d, const Args& a, bool fit) {
         if (!std::isfinite(glm::determinant(back))) return {false, "Invalid transform"};
         d.partBvh(target);
     }
+    auto origin = src.bounds().center();
     Mesh m = src;
     int layer = m.addLayer(fit ? "Surface fit" : pattern);
     auto& delta = m.layers[layer].delta;
@@ -292,7 +294,22 @@ inline CommandResult surfaceLayer(Document& d, const Args& a, bool fit) {
             }
         } else {
             // Seam-free blend of three local projections, no UV requirement.
-            auto q = p / scale;
+            auto q = (p - origin) / scale;
+            if (!std::isfinite(glm::length(q))) return {false, "Invalid position"};
+            // Use 3D noise for isotropic materials. Avoid lattice repetition and projection seams.
+            const float coarse = valueNoise3(.75f * q, 13);
+            const float fine = valueNoise3(2.3f * q, 29);
+            if (pattern == "rock" || pattern == "wear") {
+                const float chipped = 1.f - 2.f * std::abs(valueNoise3(1.65f * q + .6f * coarse, 17));
+                const float height =
+                    pattern == "rock" ? .52f * coarse + .28f * chipped + .15f * fine + .05f * valueNoise3(4.7f * q, 37)
+                                      : -glm::smoothstep(.12f, .65f, .6f * coarse + .4f * fine);
+                delta[i] = n * (w * strength * height);
+                if (glm::length(delta[i]) > 0) ++changed;
+                continue;
+            }
+            if (pattern != "fabric" && pattern != "weld")
+                q += glm::vec3(coarse, fine, valueNoise3(q, 41)) * (pattern == "pores" ? .32f : .12f);
             auto weights = n * n;
             weights *= weights;
             float value = 0;
@@ -310,10 +327,8 @@ inline CommandResult surfaceLayer(Document& d, const Args& a, bool fit) {
                 if (pattern == "scales") f = std::cos(6.283185f * (v + 1.5f * a0 * a0)) * (1 - 2 * std::abs(a0));
                 if (pattern == "feather")
                     f = std::sin(6.283185f * (v - std::abs(a0))) * .6f + .4f * std::exp(-180 * a0 * a0);
-                if (pattern == "rock") f = .35f * grain + .3f * std::sin(13 * u + 9 * v);
                 if (pattern == "weld") f = std::exp(-23 * a0 * a0) * (.7f + .3f * std::cos(6.283185f * (v + a0 * a0)));
                 if (pattern == "scratches") f = -std::exp(-300 * a0 * a0) * std::max(0.f, grain * .5f);
-                if (pattern == "wear") f = -std::max(0.f, grain - .9f);
                 value += weights[axis] * f;
             }
             delta[i] =

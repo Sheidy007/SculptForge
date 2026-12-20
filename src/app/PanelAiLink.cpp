@@ -1407,6 +1407,10 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
             if (!doc_.partBvh(i).raycast(doc_.partMesh(i), glm::vec3(inv * glm::vec4(o, 1)),
                                          glm::normalize(glm::mat3(inv) * dir), h))
                 continue;
+            // Far orthographic clip origins can lose more precision than the inward ray offset.
+            const Mesh& pickedMesh = doc_.partMesh(i);
+            const auto face = pickedMesh.triangles[h.triangle];
+            h.position -= h.normal * glm::dot(h.position - pickedMesh.positions[face.x], h.normal);
             glm::vec3 p(part.transform * glm::vec4(h.position, 1));
             float dist = glm::dot(p - o, dir);
             if (!(dist >= 0 && dist < nearDist)) continue;
