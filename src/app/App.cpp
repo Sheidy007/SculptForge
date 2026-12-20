@@ -4787,10 +4787,17 @@ void App::drawUi() {
     } closeAfter{*this};
     // An Extract preview goes once its source changes or another Part is picked (strokes aren't commands).
     if (doc_.extractPreview.id && !doc_.sculptor.strokeActive()) doc_.dropExtractPreview(true);
-    drawProjectPopups();
-    drawDynamicOffer();
-    drawResetConfirm();
     if (aiPresentationMode()) {
+        // A modal left on ImGui's stack still captures input even when its
+        // contents are not submitted. Defer unanswered sheets, never accept
+        // a restore, discard, layout reset or save on the user's behalf.
+        if (!ImGui::GetCurrentContext()->OpenPopupStack.empty()) {
+            if (recoveryCardUp_) recoveryOpenRequested_ = true;
+            if (saveName_) saveNameOpen_ = true;
+            if (discardAction_ && !continueAfterSave_) openUnsavedPopup_ = true;
+            if (resetConfirmOp_) openResetConfirm_ = true;
+            ImGui::ClosePopupToLevel(0, false);
+        }
         brushRingDrawn_ = false;
         // Keep safety/permission questions available, including high-resolution jobs.
         drawMemoryConfirm();
@@ -4798,6 +4805,9 @@ void App::drawUi() {
         drawAiLink();
         return;
     }
+    drawProjectPopups();
+    drawDynamicOffer();
+    drawResetConfirm();
     drawForgeNotesOverlay(); // a client's markup over the model, in beauty shots too (PanelForgeNotes.cpp)
     if (hideUi_) return; // demos: clean beauty shots
     // Draw order (ui-spec §12): shells, Library, floating windows, then pop-ups and help.

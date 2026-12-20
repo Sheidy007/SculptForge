@@ -869,6 +869,8 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
         std::string error;
         if (Json::parseStrict(status_, context, error) && context.isObject()) {
             context.set("background", inBackground_);
+            if (recoveryHeld_ || recoveryOpenRequested_ || offerRestore_ || recoveryCardUp_)
+                context.set("recovery_deferred", true);
             context.set("review", s.snapshot(doc_));
             auto card = doc_.projectSettings["sculptCards"][std::to_string(activePartInfoId())];
             if (card.isObject() && card["name"].asString() == doc_.activePartInfo().name) {
@@ -1627,6 +1629,16 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
     }
 
     if (name == "viewport_multiview") {
+        // Conditional preview: never grant frame IDs or inspection credit
+        // for a skipped image. The caller must keep its view settings fixed.
+        if (args.contains("if_version") && !args.contains("recent") && !args.contains("framing") &&
+            argString(args, "if_version") == aiLink_->review.token()) {
+            Json unchanged = Json::object();
+            unchanged.set("version", aiLink_->review.token());
+            unchanged.set("unchanged", true);
+            text(unchanged.dump());
+            return content;
+        }
         if (args.contains("recent")) {
             const auto& rec=film::recording;
             const auto n=argNumber(args,"recent",0);

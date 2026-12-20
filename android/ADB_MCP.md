@@ -182,3 +182,9 @@ Device check on a disposable project: compare the active ID and undo revision be
 Роли, заметки и последние операции плана сохраняются вместе с проектом.
 После открытия запросите новые ID. Прикладной журнал агента хранит до 128
 последних серий. Это ограниченное окно защиты от повторной отправки.
+
+### Android MCP.3
+
+On entering AI mode the app defers startup recovery, save and layout questions until exit. No button is answered automatically. If sculpt_context says recovery_deferred, keep a separate checkpoint and resolve the offer manually after leaving AI mode. Memory and high-resolution job confirmations remain available.
+
+For a conditional viewport_multiview pass if_version only when repeating an identical review. A matching version returns unchanged=true without rendering, frame IDs or inspection credit. Omit it to force a new view.

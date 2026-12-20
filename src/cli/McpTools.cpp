@@ -803,6 +803,7 @@ Json mcpLiveTools() {
         "Inspect 1..3 square orthographic PNGs at the same scale without moving the user's camera.",
         {{"neutral", schemaProp("boolean", "Clay without masks or paint; required for strict review.")},
          {"sheet", schemaProp("boolean", "One horizontal PNG with up to three tiles.")},
+         {"if_version", schemaProp("string", "Skip unchanged preview for identical settings; no inspection credit.")},
          {"recent", schemaProp("number", "Android: last 1..3 recorded edits instead of camera presets.")},
          {"center", schemaProp("string", "World x,y,z for a close-up with radius.")},
          {"radius", schemaProp("number", "World framing radius.")},
