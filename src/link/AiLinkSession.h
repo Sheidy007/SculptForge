@@ -80,6 +80,7 @@ struct AiLinkCall {
     Json id;
     std::string name;
     Args args;
+    uint32_t expectedPartId = 0;
 };
 
 class AiLinkSession {

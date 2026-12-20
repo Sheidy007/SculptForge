@@ -959,8 +959,19 @@ void registerPartCommands(CommandRegistry& reg) {
                  return {true, out};
              }});
 
-    reg.add({"part_select", "Make a Part the active one: brushes and commands work on it.", {indexParam, nameParam},
+    reg.add({"part_select", "Make a Part active. Give one selector.",
+             {indexParam, nameParam, {"part_id", ParamSpec::Type::Number, "Stable ID from sculpt_context in this document.", false}},
              [](Document& doc, const Args& a) -> CommandResult {
+                 if (a.contains("part_id")) {
+                     const double id = argNumber(a, "part_id", -1);
+                     if (a.contains("index") || a.contains("name") || !(id > 0 && id <= UINT32_MAX) || double(uint32_t(id)) != id)
+                         return {false, "Give only an integer part_id from sculpt_context"};
+                     const int target = doc.partIndex(uint32_t(id));
+                     if (target < 0) return {false, "Stale part_id. Refresh sculpt_context"};
+                     doc.selectPart(target);
+                     doc.parts[size_t(target)].visible = true;
+                     return {true, "Active Part: " + doc.parts[size_t(target)].name};
+                 }
                  if (!a.contains("index") && !a.contains("name")) return {false, "Give index= or name="};
                  const int i = targetPart(doc, a);
                  if (i < 0) return notFound(a);

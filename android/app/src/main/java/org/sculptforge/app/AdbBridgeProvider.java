@@ -12,7 +12,6 @@ import android.os.Binder;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
-import android.os.SystemClock;
 import android.util.Base64;
 
 import org.json.JSONArray;
@@ -72,7 +71,8 @@ public final class AdbBridgeProvider extends ContentProvider {
         final ArrayBlockingQueue<byte[]> replies = new ArrayBlockingQueue<>(2);
         byte[] currentReply;
         int offset;
-        volatile boolean closed;
+        volatile boolean closed, outstanding;
+        volatile String requestKey;
         volatile String imageInfo = "";
 
         Session(LocalSocket socket) throws IOException {
@@ -131,7 +131,7 @@ public final class AdbBridgeProvider extends ContentProvider {
             return currentReply;
         }
 
-        void consumed() { currentReply = null; offset = 0; }
+        void consumed() { currentReply = null; offset = 0; requestKey = null; outstanding = false; }
 
         void close() {
             closed = true;
@@ -163,7 +163,11 @@ public final class AdbBridgeProvider extends ContentProvider {
             return result("cleared", null);
         }
         if ("status".equals(method)) {
-            return result(session != null && !session.closed ? "open" : "closed", null);
+            Bundle status = result(session != null && !session.closed ? "open" : "closed", null);
+            status.putInt("sculptProtocol", 1);
+            status.putBoolean("pending", session != null && !session.closed &&
+                    (session.outstanding || session.reading.get() || !session.replies.isEmpty()));
+            return status;
         }
         if ("close".equals(method)) {
             if (session != null) session.close();
@@ -192,8 +196,10 @@ public final class AdbBridgeProvider extends ContentProvider {
         Session s = session;
         if (s == null || s.closed) return result("error", "open a session first");
         if ("last_image_info".equals(method)) return result("ok", s.imageInfo);
+        // Direct Binder clients have no shell stdout limit. Keep legacy poll sizes unchanged.
+        int chunk = extras != null && extras.getBoolean("bulk") ? 96 * 1024 : POLL_CHUNK;
         if ("send".equals(method) || "exchange".equals(method)) {
-            if ("exchange".equals(method) && (s.reading.get() || s.currentReply != null || !s.replies.isEmpty()))
+            if (s.outstanding || s.reading.get() || s.currentReply != null || !s.replies.isEmpty())
                 return result("busy", "consume outstanding reply first; request not accepted");
             if (arg == null || arg.length() > ((MAX_REQUEST + 2) / 3) * 4)
                 return result("error", "request missing or too large");
@@ -208,21 +214,32 @@ public final class AdbBridgeProvider extends ContentProvider {
             byte[] framed = java.util.Arrays.copyOf(request, request.length + 1);
             framed[framed.length - 1] = 10;
             if (!s.pending.offer(framed)) return result("busy", "write queue full; request not accepted");
+            s.requestKey = extras == null ? null : extras.getString("requestKey");
+            s.outstanding = true;
             s.imageInfo = "";
-            if ("exchange".equals(method)) return pollReply(s, 1500);
+            if ("exchange".equals(method)) return pollReply(s, 1500, chunk);
             return result("queued", null);
         }
-        if ("poll".equals(method)) return pollReply(s, 250);
+        if ("poll".equals(method) || "recover".equals(method)) {
+            // Recover only our own incomplete exchange. Rewind a partial line, never the edit.
+            String key = extras == null ? null : extras.getString("requestKey");
+            if (key != null && !key.equals(s.requestKey)) return result("mismatch", null);
+            if ("recover".equals(method)) {
+                if (key == null || s.reading.get()) return result("busy", null);
+                s.offset = 0;
+            }
+            return pollReply(s, 250, chunk);
+        }
         return result("error", "unknown method");
     }
 
     // A timeout is a normal pending result, never a reason to close the session.
-    private static Bundle pollReply(Session s, long timeout) {
+    private static Bundle pollReply(Session s, long timeout, int chunk) {
         if (!s.reading.compareAndSet(false, true)) return result("busy", "reader active");
         try {
             byte[] line = s.awaitReply(timeout);
             if (line == null) return result(s.closed ? "eof" : "waiting", null);
-            int n = Math.min(POLL_CHUNK, line.length - s.offset);
+            int n = Math.min(chunk, line.length - s.offset);
             Bundle b = result("data", null);
             b.putString("data", Base64.encodeToString(line, s.offset, n, Base64.NO_WRAP));
             s.offset += n;

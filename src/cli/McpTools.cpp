@@ -754,6 +754,14 @@ Json mcpLiveTools() {
                              "Look after every step and correct what you see.");
     tools.push(std::move(image));
     tools.push(liveTool("view_set", "Turn and frame the camera the user sees (and viewport_image renders).", view()));
+    tools.push(liveTool("viewport_multiview",
+                        "Inspect 1..3 square orthographic PNGs at the same scale without moving the user's camera.",
+                        {{"views", schemaProp("string", "Space-separated front right left back top bottom three_quarter. Default front right three_quarter.")},
+                         {"size", schemaProp("number", "Pixels per side, 256..512, default 384.")}}));
+    tools.push(liveTool("surface_pick",
+                        "Read active surface at calibrated reference samples. Ordered world positions, geometric normals and triangle indices, null on miss. No edits.",
+                        {{"index", schemaProp("number", "Scene reference index, default 0.")},
+                         {"points", schemaProp("string", "1..64 space-separated u,v pairs as for stroke_reference.")}}));
     tools.push(liveTool("view_turntable",
                         "The model from several sides in one image (a grid, labelled by yaw), to check form and "
                         "proportions all around. The user's camera is put back afterwards.",
@@ -855,7 +863,7 @@ Json mcpLiveTools() {
 bool mcpIsWindowCommand(const std::string& name) { return name == "viewport_shading"; }
 
 bool mcpIsLiveTool(const std::string& name) {
-    return name == "viewport_image" || name == "view_set" || name == "view_turntable" || name == "view_closeup" ||
+    return name == "viewport_multiview" || name == "surface_pick" || name == "viewport_image" || name == "view_set" || name == "view_turntable" || name == "view_closeup" ||
            name == "stroke_screen" || name == "stroke_sequence" || name == "texture_reference_image" || name == "reference_compare" || name == "stroke_reference";
 }
 

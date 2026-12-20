@@ -813,6 +813,24 @@ TEST(mcp_headless_list_keeps_history_tools) {
     for (const std::string& n : names) CHECK(isHistoryTool(n) == (n == "batch" || n.rfind("checkpoint_", 0) == 0));
 }
 
+TEST(agent_context_and_part_id) {
+    CommandRegistry reg;
+    Document doc;
+    CHECK(reg.execute(doc, "new_sphere", {}).ok);
+    const double id = doc.activePartInfo().id;
+    const auto result = reg.execute(doc, "sculpt_context", {});
+    Json context;
+    std::string error;
+    CHECK(result.ok && Json::parse(result.message, context, error));
+    CHECK(context["active_id"].asNumber() == id);
+    CHECK(reg.execute(doc, "part_select", {{"part_id", id}}).ok);
+    CHECK(!reg.execute(doc, "part_select", {{"part_id", id}, {"index", 0.0}}).ok);
+    CHECK(!reg.execute(doc, "part_select", {{"part_id", id + 0.5}}).ok);
+    CHECK(!reg.execute(doc, "part_select", {{"part_id", 4294967295.0}}).ok);
+    CHECK(!reg.execute(doc, "sculpt_context", {{"offset", -1.0}}).ok);
+    CHECK(mcpIsLiveTool("viewport_multiview") && mcpIsLiveTool("surface_pick"));
+}
+
 TEST(agent_tools_blockout_measure_overview) {
     CommandRegistry reg;
     Document doc;
@@ -842,6 +860,10 @@ TEST(ai_link_authorized_local_without_approval) {
     CHECK(hello.kind == Kind::Reply);
     CHECK(local.state() == AiLinkSession::State::Paired);
     CHECK(local.handle(call(1, "mesh_info"), 0.1).kind == Kind::Execute);
+    auto guarded = local.handle(R"({"id":2,"method":"tools/call","params":{"name":"stroke","expected_part_id":7}})", 0.2);
+    CHECK(guarded.kind == Kind::Execute && guarded.call.expectedPartId == 7);
+    auto invalid = local.handle(R"({"id":3,"method":"tools/call","params":{"name":"stroke","expected_part_id":0.5}})", 0.3);
+    CHECK(invalid.kind == Kind::Reply && invalid.reply.find("-32602") != std::string::npos);
     AiLinkSession ordinary("123456");
     CHECK(ordinary.handle(R"({"hello":"sculptforge-live","authorizedLocal":true})", 0.0).kind == Kind::ShowApproval);
     CHECK(ordinary.state() == AiLinkSession::State::Pairing);

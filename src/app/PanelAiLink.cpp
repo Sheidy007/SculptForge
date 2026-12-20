@@ -652,6 +652,11 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
     const auto elapsedMs = [&] {
         return int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
     };
+    if (call.expectedPartId && call.expectedPartId != doc_.activePartInfo().id) {
+        s.activityError = true;
+        s.send(link::AiLinkSession::resultReply(call.id, false, "Active Part changed. Refresh sculpt_context."));
+        return;
+    }
     if (call.name == "stroke_sequence") {
         auto reject = [&](const std::string& reason) {
             s.activityError = true;
@@ -734,14 +739,15 @@ void App::labelAiUndo(uint32_t part, size_t before, uint64_t revision) {
 // The live-window tools
 // ---------------------------------------------------------------------------
 
+static const struct { const char* name; float yaw, pitch; } kLiveViews[] = {
+            {"front", 0, 0}, {"back", 180, 0}, {"right", 90, 0}, {"left", -90, 0},
+            {"top", 0, -89}, {"bottom", 0, 89}, {"three_quarter", 35, -15}};
+
 bool App::aiApplyView(const Args& args, std::string& error) {
     const std::string preset = argString(args, "preset");
     if (!preset.empty()) {
-        static const struct { const char* name; float yaw, pitch; } kPresets[] = {
-            {"front", 0, 0}, {"back", 180, 0}, {"right", 90, 0}, {"left", -90, 0},
-            {"top", 0, -89}, {"bottom", 0, 89}, {"three_quarter", 35, -15}};
         bool found = false;
-        for (const auto& p : kPresets)
+        for (const auto& p : kLiveViews)
             if (preset == p.name) {
                 camera_.yaw = glm::radians(p.yaw);
                 camera_.pitch = glm::radians(p.pitch);
@@ -849,7 +855,7 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
         return content;
     }
 
-    if (name == "reference_compare" || name == "stroke_reference") {
+    if (name == "surface_pick" || name == "reference_compare" || name == "stroke_reference") {
         const double index = argNumber(args, "index", 0);
         if (!std::isfinite(index) || index < 0 || index >= double(doc_.references.size()) || std::floor(index) != index)
             return fail("Reference index does not exist; add a scene reference first");
@@ -883,6 +889,37 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
             const glm::vec3 origin = p - direction * (glm::dot(p - bounds.center(), direction) + 2 * diagonal);
             return doc_.bvh.raycast(mesh, origin, direction, hit);
         };
+        if (name == "surface_pick") {
+            std::stringstream input(argString(args, "points"));
+            std::string token;
+            Json hits = Json::array();
+            int count = 0;
+            auto xyz = [](glm::vec3 v) {
+                Json a = Json::array();
+                for (int i = 0; i < 3; ++i) a.push(double(v[i]));
+                return a;
+            };
+            while (input >> token) {
+                float u, v;
+                char trailing;
+                if (++count > 64 || std::sscanf(token.c_str(), "%f,%f%c", &u, &v, &trailing) != 2 ||
+                    !(u >= 0 && u <= 1 && v >= 0 && v <= 1))
+                    return fail("Expected 1..64 normalized u,v samples");
+                RayHit hit;
+                if (!rayAt(u, v, hit)) {
+                    hits.push(Json());
+                    continue;
+                }
+                Json sample = Json::object();
+                sample.set("position", xyz(glm::vec3(transform * glm::vec4(hit.position, 1))));
+                sample.set("normal", xyz(glm::normalize(glm::transpose(glm::mat3(inverse)) * hit.normal)));
+                sample.set("triangle", double(hit.triangle));
+                hits.push(std::move(sample));
+            }
+            if (!count) return fail("Missing u,v samples");
+            text(hits.dump());
+            return content;
+        }
         if (name == "reference_compare") {
             const bool all = argBool(args, "all", true);
             struct PartRay {
@@ -1063,6 +1100,44 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
         text("Active Part orthographic texture reference, " + view + ", " + std::to_string(w) + "x" +
              std::to_string(h) + ", margin " + std::to_string(margin) +
              ". Keep the same framing, aspect and view for texture_project.");
+        return content;
+    }
+
+    if (name == "viewport_multiview") {
+        const double size = argNumber(args, "size", 384);
+        if (!(size >= 256 && size <= 512) || std::floor(size) != size) return fail("Expected integer size 256..512");
+        std::stringstream input(argString(args, "views", "front right three_quarter"));
+        std::string preset, order;
+        std::vector<Camera> views;
+        syncScene();
+        const AABB bounds = sceneBounds();
+        if (!bounds.valid()) return fail("No visible geometry");
+        Camera cam = camera_;
+        cam.ortho = true;
+        cam.aspect = 1;
+        cam.roll = 0;
+        cam.frame(bounds);
+        while (input >> preset) {
+            if (views.size() >= 3) return fail("Choose up to three views");
+            bool found = false;
+            for (const auto& p : kLiveViews) {
+                if (preset != p.name) continue;
+                cam.yaw = glm::radians(p.yaw);
+                cam.pitch = glm::radians(p.pitch);
+                views.push_back(cam);
+                order += " " + preset;
+                found = true;
+                break;
+            }
+            if (!found) return fail("Unknown preset: " + preset);
+        }
+        if (views.empty()) return fail("Choose at least one view");
+        text("Orthographic images in order:" + order);
+        for (const Camera& view : views) {
+            Image img;
+            if (!aiRenderView(view, int(size), int(size), img, err)) return fail("Cannot render: " + err);
+            if (!image(img)) return fail("Cannot encode PNG");
+        }
         return content;
     }
 

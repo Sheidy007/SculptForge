@@ -4,6 +4,8 @@
 
 #include "core/Commands.h"
 #include "core/Multires.h"
+#include "core/Json.h"
+#include <algorithm>
 
 #include <cmath>
 #include <cstdio>
@@ -146,6 +148,48 @@ void registerAgentTools(CommandRegistry& reg) {
                             "; centre offset " + vecText((c.max + c.min) * 0.5f - (b.max + b.min) * 0.5f);
                  }
                  return {true, out};
+             }});
+
+    reg.add({"sculpt_context",
+             "Compact scene JSON. IDs survive reordering within this document. Refresh after open/new. Use part_select with part_id, not a stale list index.",
+             {{"offset", ParamSpec::Type::Number, "First Part (zero based), 32 per page.", false}},
+             [](Document& doc, const Args& args) -> CommandResult {
+                 const double start = argNumber(args, "offset", 0);
+                 if (!(start >= 0 && start <= doc.partCount()) || std::floor(start) != start)
+                     return {false, "Invalid offset"};
+                 Json result = Json::object(), parts = Json::array(), refs = Json::array();
+                 result.set("active_id", double(doc.activePartInfo().id));
+                 result.set("active_name", doc.activePartInfo().name);
+                 result.set("undo_steps", double(doc.undo.undoCount()));
+                 result.set("dirty", doc.dirty());
+                 result.set("part_count", doc.partCount());
+                 const int end = std::min(doc.partCount(), int(start) + 32);
+                 for (int i = int(start); i < end; ++i) {
+                     const Part& p = doc.parts[size_t(i)];
+                     Json item = Json::object();
+                     item.set("id", double(p.id));
+                     item.set("name", p.name);
+                     item.set("visible", p.visible);
+                     item.set("triangles", double(doc.partMesh(i).triangleCount()));
+                     item.set("undo_revision", std::to_string(doc.partUndo(i).revision()));
+                     parts.push(std::move(item));
+                 }
+                 if (end < doc.partCount()) result.set("next_offset", end);
+                 result.set("parts", std::move(parts));
+                 for (const auto& r : doc.references) {
+                     Json ref = Json::object();
+                     ref.set("name", r.name);
+                     ref.set("loaded", bool(r.image));
+                     ref.set("embed", r.embed);
+                     if (r.mode == ReferenceMode::Scene) {
+                         ref.set("plane", r.plane == ReferencePlane::Front ? "front" : r.plane == ReferencePlane::Side ? "side" : "top");
+                         ref.set("height", double(r.sceneHeight));
+                         ref.set("origin", vecText(r.origin));
+                     }
+                     refs.push(std::move(ref));
+                 }
+                 result.set("references", std::move(refs));
+                 return {true, result.dump()};
              }});
 
     reg.add({"scene_overview",

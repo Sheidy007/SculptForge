@@ -1,5 +1,7 @@
 # Android AI Live / ADB bridge (opt-in sideload builds)
 
+[План работ, критерии проверки и пример для Android MCP Agent](AI_SCULPT_PLAN.md)
+
 The Android MCP controlling the phone can use SculptForge's own named tools, not just tap coordinates. The bridge is a local ContentProvider transport to the existing AI Live Unix-domain socket. It uses Android's shell UID and DUMP permission; no TCP port, root, storage permission, background network service, or general-purpose Android code execution is added. The component is disabled in normal builds and cannot be enabled by the store build script. AI Live must be enabled in the app, the user must approve pairing, and the existing file, script, network and studio-policy checks remain in effect. The local fork is a separate non-membership build; it never claims an entitlement to upstream paid services.
 
 ## Build
@@ -99,3 +101,9 @@ Explicit ADB-bridge builds also compile the local-only live-control switch indep
 The explicit Android ADB live build uses the enabled local-control switch and the shell-only provider as authorization; it does not show a second pairing prompt. New model saves and exports are scoped to Projects/AI, staged references are read-only, and existing files are not overwritten by this unattended workflow. Unsaved scenes are backed up before replacement; operations that would otherwise prompt outside this scope return an error. Desktop pairing is unchanged.
 
 The provider's blocking socket reader buffers replies independently of the ADB command. The optional exchange method submits a request and waits up to 1.5 seconds for the first reply chunk; waiting means the original request is still pending, never resend it blindly. Use poll or /reply to retrieve the result. stroke_sequence takes up to 16 native stroke argument objects and returns the per-stroke result/timing plus a final viewport image. Strokes are individually undoable and are presented in separate frames. reference_compare now compares visible mesh Parts by default (all=false for the active Part); it measures the silhouette, not anatomical similarity. No image-to-3D generator is involved.
+
+## Direct Android MCP Agent integration (sculptProtocol 1)
+
+The authorized local socket returns paired=true on hello when local authorization is active. Never log resume data. Only one send or exchange may be outstanding. Check status.pending before submitting. A Binder caller may set extras.bulk=true and a unique extras.requestKey on exchange. Pass the same key for poll. recover with that key restarts reading a partially consumed response from byte zero, without executing the request again. Ordinary shell poll remains 6144 bytes. The same shell UID, DUMP and AI Live restrictions apply.
+
+Use sculpt_context to get active_id and part_select with part_id. An optional positive uint32 expected_part_id belongs alongside name and arguments in tools/call params. The live window rejects an active Part mismatch before executing the command. IDs are document-local. viewport_multiview returns 1–3 PNG blocks in the named order. surface_pick uses the calibrated reference convention of stroke_reference. See the linked plan for limits and acceptance tests.

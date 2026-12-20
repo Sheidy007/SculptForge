@@ -334,6 +334,14 @@ AiLinkSession::Step AiLinkSession::handle(const std::string& line, double now) {
         return s;
     }
     s.call.id = id;
+    if (msg["params"].has("expected_part_id")) {
+        const double part = msg["params"]["expected_part_id"].asNumber(-1);
+        if (!(part >= 1 && part <= UINT32_MAX) || double(uint32_t(part)) != part) {
+            s.reply = errorReply(id, -32602, "Invalid expected_part_id");
+            return reject(std::move(s));
+        }
+        s.call.expectedPartId = uint32_t(part);
+    }
     s.call.name = msg["params"]["name"].asString();
     if (s.call.name.empty() || !jsonToArgs(msg["params"]["arguments"], s.call.args)) {
         s.reply = errorReply(id, -32602, "Bad tool call");
