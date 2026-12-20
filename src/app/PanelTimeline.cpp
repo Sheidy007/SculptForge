@@ -6,15 +6,16 @@
 // point starts a branch and the old continuation stays as a lane above the track (click it to switch back).
 // Right-click a stroke to re-tune its strength. Timelapse renders the history as a turntable video. The data
 // side is core/Timeline.h; Help > Benchmark (proof mode) is in ProofMode.cpp.
-#include "app/App.h"
-#include "app/ProjectFilm.h"
 #include "ai/OsVideoEncoder.h"
 #include "ai/SplatTrainer.h"
 #include "ai/VideoEncoder.h"
+#include "app/App.h"
+#include "app/I18n.h"
 #include "app/NativeDialog.h"
+#include "app/ProjectFilm.h"
 #include "app/Theme.h"
 #include "app/Ui.h"
-#include "app/I18n.h"
+#include "core/Project.h"
 
 #include "core/Json.h"
 #include "core/Timeline.h"
@@ -106,6 +107,7 @@ struct TimelineUiState {
     // Timelapse dialog
     bool timelapseDialog = false;
     bool filmAll = false;
+    bool acceptedOnly = false;
     int filmSeconds = 15, filmSpeed = 8;
     std::string filmResult;
     int timelapseRes = 0; // 0 = 1080p, 1 = 4K
@@ -661,6 +663,7 @@ void App::drawTimelineUi() {
                 ImGui::TextWrapped("%s",rec.failure.c_str());
                 if (ImGui::Button("Retry recording")) rec.failure.clear();
             }
+            ImGui::Checkbox("Exclude unaccepted trial frames", &s.acceptedOnly);
             ImGui::Checkbox("Keep every recorded frame",&s.filmAll);
             if (s.filmAll) ImGui::SliderInt("Steps / sec",&s.filmSpeed,1,30);
             else ImGui::SliderInt("Duration",&s.filmSeconds,1,120,"%d s");
@@ -670,7 +673,16 @@ void App::drawTimelineUi() {
                 s.filmResult=film::gallery(-1,1);
                 redrawIn(0.3);
             } else if (rec.count && ImGui::Button("Save MP4 to Gallery"))
-                s.filmResult=film::gallery(s.filmAll ? 0 : s.filmSeconds,s.filmSpeed);
+                s.filmResult = film::gallery(s.filmAll ? 0 : s.filmSeconds, s.filmSpeed, s.acceptedOnly);
+            else if (rec.count && rec.id == doc_.projectSettings["filmId"].asString() &&
+                     ImGui::Button("Export project + all frames to Downloads (ZIP)")) {
+                storeProjectSettings();
+                std::string error;
+                if (saveProject((rec.folder / "export.sfproj").string(), doc_, error, true))
+                    s.filmResult = film::gallery(0, 1, false, true);
+                else
+                    s.filmResult = error;
+            }
             ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+300*uiScale_);
             ImGui::TextUnformatted(s.filmResult.c_str());
             ImGui::PopTextWrapPos();

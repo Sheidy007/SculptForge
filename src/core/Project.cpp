@@ -1370,6 +1370,23 @@ bool saveProject(const std::string& path, const Document& doc, std::string& erro
     if (doc.projectSettings.isObject())
         for (const auto& [key, value] : doc.projectSettings.members())
             if (!isCoreKey(key)) manifest.set(key, value);
+    // Part IDs are session-local. Save bindings in the same order as the exported meshes.
+    if (doc.projectSettings["sculptCards"].isObject()) {
+        Json cards = Json::array();
+        for (int i : kept) {
+            const auto& part = doc.parts[i];
+            auto card = doc.projectSettings["sculptCards"][std::to_string(part.id)];
+            if (card.isObject()) {
+                card.set("name", part.name);
+                int parent = -1;
+                for (int j : kept)
+                    if (doc.parts[j].id == card["parent_id"].asNumber()) parent = newIndex[j];
+                card.set("parent_index", parent);
+            }
+            cards.push(card);
+        }
+        manifest.set("sculptCards", cards);
+    }
     // The unit-less file the scene came from (Document::unitlessScale). Optional: older readers ignore it.
     if (doc.unitlessScale > 0.0) {
         manifest.set("unitless_scale", doc.unitlessScale);
@@ -1761,6 +1778,18 @@ bool loadProject(const std::string& path, Document& doc, std::string& error) {
     doc.projectSettings = Json::object();
     for (const auto& [key, value] : manifest.members())
         if (!isCoreKey(key)) doc.projectSettings.set(key, value);
+    if (manifest["sculptCards"].isArray()) {
+        Json cards = Json::object();
+        for (int i = 0; i < doc.partCount(); ++i) {
+            auto card = manifest["sculptCards"][size_t(i)];
+            if (!card.isObject() || card["name"].asString() != doc.parts[i].name) continue;
+            const double parent = card["parent_index"].asNumber(-1);
+            bool valid = parent >= 0 && parent < doc.partCount() && int(parent) == parent && parent != i;
+            card.set("parent_id", valid ? double(doc.parts[int(parent)].id) : 0.0);
+            cards.set(std::to_string(doc.parts[i].id), card);
+        }
+        doc.projectSettings.set("sculptCards", cards);
+    }
     // Attachments are extras (an embedded Lit Sphere): one that can't be read is left out rather than failing the file.
     doc.projectFiles.clear();
     for (const Json& f : manifest["attachments"].items()) {

@@ -143,19 +143,39 @@ Json tool(const std::string& name, const std::string& description, Json properti
 
 Json mcpAppToolList(const CommandRegistry& registry) {
     Json tools = Json::array();
+    auto offer = [&](Json tool) {
+        if (policy::mcpToolAllowed("mesh_info", {})) {
+            Json schema = Json::object(), properties = Json::object();
+            auto prop = [&](const char* field, const char* type) {
+                Json item = Json::object();
+                item.set("type", type);
+                properties.set(field, item);
+            };
+            prop("ok", "boolean");
+            prop("ms", "number");
+            prop("version", "string");
+            prop("active_id", "integer");
+            prop("undo_depth", "integer");
+            prop("triangles", "integer");
+            schema.set("type", "object");
+            schema.set("properties", properties);
+            tool.set("outputSchema", schema);
+        }
+        tools.push(std::move(tool));
+    };
     const Json commands = mcpToolList(registry), live = mcpLiveTools(); // (named: items() must not outlive its Json)
     for (const Json& t : commands.items()) { // (leaves out what a studio's policy doesn't allow; the window tools below
                                              // replace its viewport_image and view_closeup; batch and checkpoint_* are
                                              // headless-only: the window's dispatcher answers "Unknown tool" to them)
         const std::string name = t["name"].asString();
-        if (!link::AiLinkPolicy::hidden(name) && !mcpIsLiveTool(name) && !isHistoryTool(name)) tools.push(t);
+        if (!link::AiLinkPolicy::hidden(name) && !mcpIsLiveTool(name) && !isHistoryTool(name)) offer(t);
     }
     for (const Json& t : live.items()) {
         const std::string name = t["name"].asString();
         bool defined = false; // a window command the registry already has: its own definition stays
         if (mcpIsWindowCommand(name))
             for (const Json& have : tools.items()) defined = defined || have["name"].asString() == name;
-        if (!defined && policy::mcpToolAllowed(name, {})) tools.push(t);
+        if (!defined && policy::mcpToolAllowed(name, {})) offer(t);
     }
     return tools;
 }

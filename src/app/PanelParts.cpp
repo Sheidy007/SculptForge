@@ -7,22 +7,23 @@
 // through the part_* commands (core/Parts.cpp).
 #include "app/App.h"
 #include "app/BooleanPreview.h"
-#include "app/NativeDialog.h"
-#include "io/BridgeProtocol.h"
 #include "app/Demo.h"
-#include "app/Theme.h"
 #include "app/I18n.h"
+#include "app/NativeDialog.h"
 #include "app/Palettes.h"
+#include "app/PrimitiveIcons.h"
+#include "app/Theme.h"
 #include "app/Ui.h"
-#include <IconsLucide.h>
 #include "core/CutterPresets.h"
 #include "core/FigurePose.h"
-#include "core/Units.h"
 #include "core/Multires.h"
-#include "app/PrimitiveIcons.h"
 #include "core/PrimitiveKit.h"
-#include "render/GL.h"
+#include "core/SculptReview.h"
+#include "core/Units.h"
 #include "core/Utf8Path.h"
+#include "io/BridgeProtocol.h"
+#include "render/GL.h"
+#include <IconsLucide.h>
 
 #include <IconsLucide.h>
 #include <cctype>
@@ -1155,6 +1156,7 @@ CommandResult App::startMakeBooleanCommand(const Args& args) {
     if (sources.size() < 2) return {false, "Boolean: give at least two shown Parts a Boolean (Add, Subtract or Intersect)"};
     commandResult_.reset();
     auto job = std::make_unique<BooleanMakeJob>();
+    job->commandScene = review::State::fingerprint(doc_);
     job->progress = std::make_shared<std::atomic<float>>(0.0f);
     job->cancel = std::make_shared<std::atomic<bool>>(false);
     job->result = std::make_shared<Mesh>();
@@ -1220,7 +1222,7 @@ void App::pollMakeBoolean() {
     const std::vector<int> sources = booleanPartIndices(doc_);
     bool same = booleanSourcesSignature() == job->signature && sources.size() == job->ids.size();
     for (size_t k = 0; same && k < sources.size(); ++k) same = doc_.parts[size_t(sources[k])].id == job->ids[k];
-    if (!same) {
+    if (!same || job->commandScene != review::State::fingerprint(doc_)) {
         finish(false, "Make Boolean Mesh skipped: the Parts changed while it was blending");
         return;
     }

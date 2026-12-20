@@ -32,13 +32,19 @@ struct State {
         ticket.clear();
     }
     std::string token() const { return session + "-" + std::to_string(revision); }
-    bool sync(const Document& d) {
+    static std::string fingerprint(const Document& d) {
         auto key = film::sceneKey(d) + "|" + std::to_string(d.activePartInfo().id) + "|" +
                    std::to_string(d.activeLayer) + "|" + std::to_string(d.mesh.activePaintLayer) + "|" +
                    calibration(d) + "|" + d.projectSettings["sculptPlan"].dump() + "|" +
                    d.projectSettings["sculptCards"].dump();
         for (auto& r : d.references)
             key += ":" + std::to_string(reinterpret_cast<uintptr_t>(r.image.get()));
+        for (auto& p : d.parts)
+            key += ":" + std::to_string(p.name.size()) + ":" + p.name + ":" + std::to_string(p.folder);
+        return std::to_string(d.liveEpoch) + "|" + key;
+    }
+    bool sync(const Document& d) {
+        auto key = fingerprint(d);
         if (epoch == d.liveEpoch && key == observed) return false;
         if (epoch != d.liveEpoch) {
             epoch = d.liveEpoch;

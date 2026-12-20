@@ -335,9 +335,9 @@ AiLinkSession::Step AiLinkSession::handle(const std::string& line, double now) {
     }
     s.call.id = id;
     if (msg["params"].has("expected_version")) {
-        s.call.expectedVersion=msg["params"]["expected_version"].asString();
-        if (s.call.expectedVersion.empty() || s.call.expectedVersion.size()>100) {
-            s.reply=errorReply(id,-32602,"Invalid expected_version");
+        s.call.expectedVersion = msg["params"]["expected_version"].asString();
+        if (s.call.expectedVersion.empty() || s.call.expectedVersion.size() > 100) {
+            s.reply = errorReply(id, -32602, "Invalid expected_version");
             return reject(std::move(s));
         }
     }
@@ -393,7 +393,7 @@ std::string AiLinkSession::contentReply(const Json& id, Json content, bool isErr
     Json result = Json::object();
     result.set("content", std::move(content));
     result.set("isError", isError);
-    if(data.isObject())result.set("structuredContent",std::move(data));
+    if (data.isObject()) result.set("structuredContent", std::move(data));
     Json r = Json::object();
     r.set("jsonrpc", "2.0");
     r.set("id", id);

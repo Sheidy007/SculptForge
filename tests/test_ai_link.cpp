@@ -828,10 +828,20 @@ TEST(project_film_round_trip) {
     Image frame;
     frame.width=frame.height=film::side;
     frame.rgba.assign(film::side*film::side*4,255);
+    rec.provisional = "test";
     CHECK(rec.append(frame,stamp));
+    CHECK(std::filesystem::exists(rec.folder / "0.skip"));
+    rec.finishTrial(true);
+    CHECK(!std::filesystem::exists(rec.folder / "0.skip"));
     CHECK(reg.execute(doc,"mane_lock",{{"points",std::string("0,0,0 0.1,0.2,0 0.15,0.5,0.1")}}).ok);
     CHECK(film::sceneKey(doc)!=stamp);
+    CHECK(reg.execute(doc, "mane_visibility", {{"visible", false}}).ok);
+    CHECK(!doc.parts[1].visible);
+    CHECK(reg.execute(doc, "mane_visibility", {{"visible", true}}).ok);
+    rec.provisional = "reject";
     CHECK(rec.append(frame,film::sceneKey(doc)));
+    rec.finishTrial(false);
+    CHECK(std::filesystem::exists(rec.folder / "1.skip"));
     std::string err;
     const auto path=root+"/test.sfproj";
     Json plan=Json::object();
@@ -843,6 +853,7 @@ TEST(project_film_round_trip) {
     film::Recording reopened;
     CHECK(reopened.attach(restored,root));
     CHECK(reopened.id==id && reopened.count==2);
+    CHECK(restored.projectSettings["sculptCards"][std::to_string(restored.parts[1].id)]["role"].asString() == "mane");
     CHECK(reg.execute(restored,"sculpt_context",{}).message.find("Inspect eyelid")!=std::string::npos);
     CHECK(reg.execute(restored,"new_sphere",{{"subdivisions",2.0}}).ok);
     CHECK(reopened.attach(restored,root));
@@ -854,26 +865,37 @@ TEST(project_film_round_trip) {
 TEST(sculpt_review_forms) {
     CommandRegistry reg;
     Document d;
-    CHECK(reg.execute(d,"new_sphere",{}).ok);
+    CHECK(reg.execute(d, "new_sphere", {}).ok);
     review::State state;
     CHECK(state.sync(d));
-    auto first=state.token();
-    state.record({"front"});state.record({"front"});
+    auto first = state.token();
+    state.record({"front"});
+    state.record({"front"});
     CHECK(!state.complete());
     state.record(review::required);
     CHECK(state.complete() && !state.ticket.empty() && !state.sync(d));
-    CHECK(!reg.execute(d,"sculpt_loft",{{"rings",std::string("0,0,0,1,1,0|0,0,0,1,1,0")}}).ok);
-    CHECK(reg.execute(d,"sculpt_loft",{{"rings",std::string("0,0,0,1,1,0|0,0,1,0.8,0.7,10")}}).ok);
-    CHECK(d.mesh.triangleCount()==192 && d.mesh.positions.size()==98);
-    CHECK(state.sync(d)&&state.token()!=first&&!state.complete());
-    CHECK(reg.execute(d,"sculpt_move",{{"center",std::string("1,0,0")},{"delta",std::string("0.1,0,0")},{"normal",std::string("1,0,0")},{"radius",0.5},{"depth",0.5}}).ok);
-    CHECK(d.mesh.positions[0].x>1.09f);
-    CHECK(undoOnce(d) && d.mesh.positions[0].x==1.f);
-    CHECK(!reg.execute(d,"sculpt_merge_copy",{{"ids",std::string("1")},{"flatten",true}}).ok);
-    auto ids=std::to_string(d.parts[0].id)+" "+std::to_string(d.parts[1].id);
-    CHECK(reg.execute(d,"sculpt_merge_copy",{{"ids",ids},{"flatten",true}}).ok);
-    CHECK(d.partCount()==3 && !d.parts[0].visible && !d.parts[1].visible);
-    CHECK(undoOnce(d) && d.partCount()==2 && d.parts[0].visible && d.parts[1].visible);
+    d.activeLayer = 0;
+    CHECK(state.sync(d) && !state.complete());
+    d.activeLayer = -1;
+    CHECK(state.sync(d));
+    CHECK(!reg.execute(d, "sculpt_loft", {{"rings", std::string("0,0,0,1,1,0|0,0,0,1,1,0")}}).ok);
+    CHECK(reg.execute(d, "sculpt_loft", {{"rings", std::string("0,0,0,1,1,0|0,0,1,0.8,0.7,10")}}).ok);
+    CHECK(d.mesh.triangleCount() == 192 && d.mesh.positions.size() == 98);
+    CHECK(state.sync(d) && state.token() != first && !state.complete());
+    CHECK(reg.execute(d, "sculpt_move",
+                      {{"center", std::string("1,0,0")},
+                       {"delta", std::string("0.1,0,0")},
+                       {"normal", std::string("1,0,0")},
+                       {"radius", 0.5},
+                       {"depth", 0.5}})
+              .ok);
+    CHECK(d.mesh.positions[0].x > 1.09f);
+    CHECK(undoOnce(d) && d.mesh.positions[0].x == 1.f);
+    CHECK(!reg.execute(d, "sculpt_merge_copy", {{"ids", std::string("1")}, {"flatten", true}}).ok);
+    auto ids = std::to_string(d.parts[0].id) + " " + std::to_string(d.parts[1].id);
+    CHECK(reg.execute(d, "sculpt_merge_copy", {{"ids", ids}, {"flatten", true}}).ok);
+    CHECK(d.partCount() == 3 && !d.parts[0].visible && !d.parts[1].visible);
+    CHECK(undoOnce(d) && d.partCount() == 2 && d.parts[0].visible && d.parts[1].visible);
 }
 
 TEST(agent_context_and_part_id) {

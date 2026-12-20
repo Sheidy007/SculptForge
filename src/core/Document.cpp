@@ -8,18 +8,18 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <memory>
 #include <new>
-#include <atomic>
 
 namespace sf {
 
 static std::atomic<uint64_t> nextEpoch{1};
 Document::Document() {
-    liveEpoch=nextEpoch++;
+    liveEpoch = nextEpoch++;
     parts.emplace_back();
     parts.back().id = 1;
     parts.back().data->key = 1;
@@ -33,8 +33,8 @@ uint32_t Document::newPartId(Part& p) {
 }
 
 void Document::setMesh(Mesh m, std::string name, BVH* built) {
-    liveEpoch=nextEpoch++;
-    for (const char* key : {"filmId", "filmPaused", "sculptPlan","sculptCards","sculptHistory"})
+    liveEpoch = nextEpoch++;
+    for (const char* key : {"filmId", "filmPaused", "sculptPlan", "sculptCards", "sculptHistory", "sculptLog"})
         if (projectSettings.has(key)) projectSettings.set(key, Json());
     mesh = std::move(m);
     mesh.topologyDirty = true;

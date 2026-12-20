@@ -3,9 +3,9 @@
 #include "core/AgentTools.h"
 
 #include "core/Commands.h"
-#include "core/SculptForms.h"
-#include "core/Multires.h"
 #include "core/Json.h"
+#include "core/Multires.h"
+#include "core/SculptForms.h"
 #include <algorithm>
 
 #include <cmath>
@@ -173,12 +173,21 @@ void registerAgentTools(CommandRegistry& reg) {
                      item.set("id", double(p.id));
                      item.set("name", p.name);
                      item.set("visible", p.visible);
-                     auto b=doc.partMesh(i).bounds();
-                     if(b.valid()){item.set("center",forms::vectorJson(b.center()));item.set("size",forms::vectorJson(b.extent()));}
-                     Json axes=Json::array(); for(int k=0;k<4;++k)axes.push(forms::vectorJson(glm::vec3(p.transform[k])));
-                     item.set("local_to_world",axes);item.set("layers",int(doc.partMesh(i).layers.size()));
-                     auto c=doc.projectSettings["sculptCards"][std::to_string(p.id)];
-                     if(c["name"].asString()==p.name){item.set("role",c["role"]);item.set("parent_id",c["parent_id"]);}
+                     auto b = doc.partMesh(i).bounds();
+                     if (b.valid()) {
+                         item.set("center", forms::vectorJson(b.center()));
+                         item.set("size", forms::vectorJson(b.extent()));
+                     }
+                     Json axes = Json::array();
+                     for (int k = 0; k < 4; ++k)
+                         axes.push(forms::vectorJson(glm::vec3(p.transform[k])));
+                     item.set("local_to_world", axes);
+                     item.set("layers", int(doc.partMesh(i).layers.size()));
+                     auto c = doc.projectSettings["sculptCards"][std::to_string(p.id)];
+                     if (c["name"].asString() == p.name) {
+                         item.set("role", c["role"]);
+                         item.set("parent_id", c["parent_id"]);
+                     }
                      item.set("triangles", double(doc.partMesh(i).triangleCount()));
                      item.set("undo_revision", std::to_string(doc.partUndo(i).revision()));
                      parts.push(std::move(item));

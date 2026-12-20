@@ -756,26 +756,52 @@ Json mcpLiveTools() {
     tools.push(liveTool("view_set", "Turn and frame the camera the user sees (and viewport_image renders).", view()));
 #ifdef __ANDROID__
     tools.push(liveTool("sculpt_checkpoint","Save a unique recovery copy inside the AI workspace without changing the open project.",{}));
-    tools.push(liveTool("project_timelapse","Publish a clean MP4 to Android Gallery. Poll status=true until saved. Only on explicit user request.",
-        {{"seconds",schemaProp("number","1..600 at 30 fps (15 default), or 0 for every frame.")},
-         {"fps",schemaProp("number","1..30 edits per second if seconds=0.")},
-         {"status",schemaProp("boolean","Read progress without starting a new movie.")}}));
+    tools.push(
+        liveTool("project_timelapse",
+                 "Publish a clean MP4 to Android Gallery. Poll status=true until saved. Only on explicit user request.",
+                 {{"accepted_only", schemaProp("boolean", "Omit rejected and unresolved trial candidates.")},
+                  {"seconds", schemaProp("number", "1..600 at 30 fps (15 default), or 0 for every frame.")},
+                  {"fps", schemaProp("number", "1..30 edits per second if seconds=0.")},
+                  {"status", schemaProp("boolean", "Read progress without starting a new movie.")}}));
 #endif
-    tools.push(liveTool("sculpt_trial","Local reversible single operation. Begin, apply one stroke or transform, inspect, then accept or reject with trial_id. abandon releases a conflict without changing geometry.",
-        {{"action",schemaProp("string","begin, accept, reject, abandon")},{"trial_id",schemaProp("string","From begin/status.")}}));
-    tools.push(liveTool("sculpt_sections","Five horizontal sections of the active mesh in local space.",{}));
-    tools.push(liveTool("frame_pick","Intersect a named review frame with visible mesh Parts. Return occlusion, world hit and a brush footprint PNG. No edits.",
-        {{"frame_id",schemaProp("string","From viewport_multiview")},{"u",schemaProp("number","0..1 from left")},{"v",schemaProp("number","0..1 from top")},{"radius",schemaProp("number","World radius")},{"mirror",schemaProp("boolean","Preview across world X=0")}}));
-    tools.push(liveTool("sculpt_stage","Project memory. 1 volumes, 2 proportions, 3 secondary, 4 face, 5 neck/mane, 6 locks, 7 topology, 8 detail, 9 materials. Inspect before advancing.",
-        {{"strict",schemaProp("boolean","Opt into mandatory seven full neutral views for this project.")},{"receipt",schemaProp("string","From completed review")},{"worst",schemaProp("string","Weakest reviewed direction")},{"next_edit",schemaProp("string","Next operation or reason to rebuild")},{"goal",schemaProp("string","Project goal (required initially).")},{"note",schemaProp("string","Assessment and next edit.")},
-         {"stage",schemaProp("number","1..9, advance by one after visual review.")},{"verified",schemaProp("boolean","Confirm visual assessment.")}}));
-    tools.push(liveTool("viewport_multiview",
-                        "Inspect 1..3 square orthographic PNGs at the same scale without moving the user's camera.",
-                        {{"neutral",schemaProp("boolean","Clay without masks or paint; required for strict review.")},{"sheet",schemaProp("boolean","One horizontal PNG with up to three tiles.")},{"recent",schemaProp("number","Android: last 1..3 recorded edits instead of camera presets.")},
-                         {"center",schemaProp("string","World x,y,z for a close-up with radius.")},{"radius",schemaProp("number","World framing radius.")},
-                         {"framing",schemaProp("string","start stores scale and center, reuse matches them.")},
-                         {"views", schemaProp("string", "Space-separated front right left back top bottom three_quarter left30 right30 left45 right45 left60 right60. Default front right three_quarter.")},
-                         {"size", schemaProp("number", "Pixels per side, 256..512, default 384.")}}));
+    tools.push(liveTool("sculpt_trial",
+                        "Local reversible single operation. Begin, apply one stroke or transform, inspect, then accept "
+                        "or reject with trial_id. abandon releases a conflict without changing geometry.",
+                        {{"action", schemaProp("string", "begin, accept, reject, abandon")},
+                         {"trial_id", schemaProp("string", "From begin/status.")}}));
+    tools.push(liveTool("sculpt_sections", "Five horizontal sections of the active mesh in local space.", {}));
+    tools.push(liveTool("frame_pick",
+                        "Intersect a named review frame with visible mesh Parts. Return occlusion, world hit and a "
+                        "brush footprint PNG. No edits.",
+                        {{"frame_id", schemaProp("string", "From viewport_multiview")},
+                         {"u", schemaProp("number", "0..1 from left")},
+                         {"v", schemaProp("number", "0..1 from top")},
+                         {"radius", schemaProp("number", "World radius")},
+                         {"mirror", schemaProp("boolean", "Preview across world X=0")}}));
+    tools.push(
+        liveTool("sculpt_stage",
+                 "Project memory. 1 volumes, 2 proportions, 3 secondary, 4 face, 5 neck/mane, 6 locks, 7 topology, 8 "
+                 "detail, 9 materials. Inspect before advancing.",
+                 {{"strict", schemaProp("boolean", "Opt into mandatory seven full neutral views for this project.")},
+                  {"receipt", schemaProp("string", "From completed review")},
+                  {"worst", schemaProp("string", "Weakest reviewed direction")},
+                  {"next_edit", schemaProp("string", "Next operation or reason to rebuild")},
+                  {"goal", schemaProp("string", "Project goal (required initially).")},
+                  {"note", schemaProp("string", "Assessment and next edit.")},
+                  {"stage", schemaProp("number", "1..9, advance by one after visual review.")},
+                  {"verified", schemaProp("boolean", "Confirm visual assessment.")}}));
+    tools.push(liveTool(
+        "viewport_multiview",
+        "Inspect 1..3 square orthographic PNGs at the same scale without moving the user's camera.",
+        {{"neutral", schemaProp("boolean", "Clay without masks or paint; required for strict review.")},
+         {"sheet", schemaProp("boolean", "One horizontal PNG with up to three tiles.")},
+         {"recent", schemaProp("number", "Android: last 1..3 recorded edits instead of camera presets.")},
+         {"center", schemaProp("string", "World x,y,z for a close-up with radius.")},
+         {"radius", schemaProp("number", "World framing radius.")},
+         {"framing", schemaProp("string", "start stores scale and center, reuse matches them.")},
+         {"views", schemaProp("string", "Space-separated front right left back top bottom three_quarter left30 right30 "
+                                        "left45 right45 left60 right60. Default front right three_quarter.")},
+         {"size", schemaProp("number", "Pixels per side, 256..512, default 384.")}}));
     tools.push(liveTool("surface_pick",
                         "Read active surface at calibrated reference samples. Ordered world positions, geometric normals and triangle indices, null on miss. No edits.",
                         {{"index", schemaProp("number", "Scene reference index, default 0.")},
@@ -884,8 +910,11 @@ Json mcpLiveTools() {
 bool mcpIsWindowCommand(const std::string& name) { return name == "viewport_shading"; }
 
 bool mcpIsLiveTool(const std::string& name) {
-    return name=="sculpt_sections" || name=="frame_pick" || name=="sculpt_trial" || name == "sculpt_checkpoint" || name == "sculpt_stage" || name == "project_timelapse" || name == "viewport_multiview" || name == "surface_pick" || name == "viewport_image" || name == "view_set" || name == "view_turntable" || name == "view_closeup" ||
-           name == "stroke_screen" || name == "stroke_sequence" || name == "texture_reference_image" || name == "reference_compare" || name == "stroke_reference";
+    return name == "sculpt_sections" || name == "frame_pick" || name == "sculpt_trial" || name == "sculpt_checkpoint" ||
+           name == "sculpt_stage" || name == "project_timelapse" || name == "viewport_multiview" ||
+           name == "surface_pick" || name == "viewport_image" || name == "view_set" || name == "view_turntable" ||
+           name == "view_closeup" || name == "stroke_screen" || name == "stroke_sequence" ||
+           name == "texture_reference_image" || name == "reference_compare" || name == "stroke_reference";
 }
 
 } // namespace sf

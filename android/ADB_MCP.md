@@ -115,3 +115,68 @@ Use sculpt_context to get active_id and part_select with part_id. An optional po
 Start SculptForge and verify sculpt_status first. Switch to another app with Home, keeping the device unlocked and the activity alive. Check that sculpt_status now returns background=true. Use sculpt_review for scene images. It renders the project offscreen without capturing the foreground app. The SDL event loop continues only in the explicit Android bridge build. An idle session does not redraw the scene. Android may reclaim or suspend the process. If the GPU cannot bind the offscreen context the connection closes. Return to SculptForge, check the outstanding reply and scene before sending new changes.
 
 Device check on a disposable project: compare the active ID and undo revision before and after Home. Apply one stroke using expected_part_id, check the new revision and two views, then switch back. Verify that exactly one undo restores the original shape. Repeat a Home/resume cycle during a multi-stroke sequence and check the clean recording. Verify that no command is replayed after a lost connection.
+
+## Проверка формы через Android MCP Agent 0.7
+
+Начните с `sculpt_status`, для короткого ответа добавьте `compact=true`.
+В `sculpt_batch` передавайте `expected_version` из `review.version` и для целевых шагов
+`expected_part_id` из `active_id`. В прямом JSON-RPC оба поля идут в `params`
+рядом с `name` и `arguments`. Версию следующего шага берите из успешного
+`result.structuredContent.version`. После смены документа, геометрии, слоя,
+ориентации референса или активной части прочитайте состояние ещё раз.
+
+1. Для строгой проверки начните отдельным шагом `sculpt_stage` с `strict=true`,
+   `goal`, `note` и `stage=1`. Режим сохраняется в проекте. Он контролирует
+   объявленный этап и не заменяет визуальное решение художника.
+2. Запросите `sculpt_review` с `neutral=true`, `sheet=true` и тремя группами
+   `views` по очереди — `front left right`, `three_quarter top bottom`, `back`.
+   Без sheet получите отдельные PNG. Для локальной проверки используйте
+   center и radius. Увеличенный фрагмент не засчитывается в общий осмотр.
+3. Для точной привязки выполните один шаг `frame_pick` с `frame_id`, `u`, `v`,
+   `radius`, при необходимости `mirror=true`. Координаты 0…1 идут от левого
+   верхнего угла **плитки**. Кольцо показывает проекцию радиуса. Отражение
+   относится к мировой плоскости X=0. Получить pick_id можно только при
+   попадании в видимую активную часть. При blocked измените видимость и
+   повторите осмотр. Новый выбор заменяет предыдущий.
+4. Отдельно откройте `sculpt_trial` с action=begin, сохраните trial_id.
+   Android MCP Agent предварительно сохраняет checkpoint. Для пробы
+   разрешена одна команда stroke, transform или sculpt_move. Пример шага
+   после подстановки текущих идентификаторов
+
+   ```json
+   {"tool":"sculpt_move","expected_part_id":7,"args":{"pick_id":"from-frame-pick","delta":"0.01,0,0","radius":0.08,"depth":0.04}}
+   ```
+
+   Смещение задано в локальных координатах. Сравните результат через
+   capture=compare с одним направлением. Запросите общий осмотр заново.
+   Закончите через action=accept или reject с trial_id. Откат проверяет
+   историю и контрольную сумму сцены. При конфликте используйте abandon
+   только для освобождения пробы без изменения текущей геометрии.
+5. Для продвижения на один этап отдельным шагом передайте `sculpt_stage`
+   с номером этапа, note, verified=true, receipt, worst и next_edit.
+   Сверьте missing и missing_on_client. При обрыве связи обновите статус.
+   При отказе просмотра после успешной правки повторите только просмотр.
+
+### Инструменты
+
+- `sculpt_card` хранит роль и parent_id. Для первичных частей используйте
+  head, jaw, skull. `sculpt_landmark` хранит источник, точку на плоскости,
+  сторону, уверенность и калибровку. При needs_review проверьте метку заново.
+- `sculpt_loft` строит замкнутый объём по сечениям с возрастающим Z.
+  Пример rings — `0,0,0,0.6,0.5,0|0,-0.1,0.3,0.4,0.3,8`.
+  Изменённый рецепт создаёт новый вариант. `sculpt_sections` показывает
+  пять срезов активной части по Y.
+- `sculpt_lid` проецирует контрольные точки на поверхность глаза по лучам
+  от периферии к центру и создаёт редактируемую ленту. Проверьте контакт
+  между точками вручную, особенно на невыпуклых участках.
+- `sculpt_merge_copy` требует ids всех видимых частей через пробел и
+  flatten=true. Создаётся общая сетка с раздельными оболочками. Исходники
+  скрываются. Перед ремешем проверьте слои, маски и UV. После него запросите
+  mesh_check, затем заново выберите точки по новым кадрам.
+- `mane_lock` с parent_id создаёт вторичную прядь. `mane_guide` смещает
+  родителя и его прямых потомков с плавным спадом вдоль кривых. Требуется
+  точный список ids, at, span и delta. `mane_visibility` управляет всей гривой.
+
+Роли, заметки и последние операции плана сохраняются вместе с проектом.
+После открытия запросите новые ID. Прикладной журнал агента хранит до 128
+последних серий. Это ограниченное окно защиты от повторной отправки.

@@ -1805,23 +1805,47 @@ void registerTubeCommands(CommandRegistry& reg) {
         params.insert(params.end(), shapeParams.begin(), shapeParams.end());
         return params;
     };
-    reg.add({"mane_lock","Editable flattened hair lock, root to tip. Vary width, bend, twist and overlaps. Adjust with tube_set_point.",
-        {{"points",T::String,"At least three x,y,z[,radius] guide points.",true},
-         {"radius",T::Number,"Base half width.",false},{"thickness",T::Number,"Thickness ratio 0.05..1.",false},
-         {"turn",T::Number,"Root rotation in degrees.",false},{"twist",T::Number,"Rotation along the lock.",false},
-         {"taper_end",T::Number,"Tip taper fraction.",false},{"name",T::String,"Part name.",false}},
-        [](Document& doc,const Args& a)->CommandResult {
-            TubeShape s;
-            std::string err;
-            if (!parseTubePoints(argString(a,"points"),float(argNumber(a,"radius",0.05)),s.points,err) || s.points.size()<3)
-                return {false,"Need three or more valid guide points"};
-            s.profile=Profile::Ribbon;
-            s.thickness=0.28f;
-            s.taperEnd=0.75f;
-            s.taperStart=0.1f;
-            if (const auto e=applyOptions(s,a); !e.empty()) return {false,e};
-            return tubeAdd(doc,s,false,argString(a,"name","Mane lock"));
-        }});
+    reg.add(
+        {"mane_lock",
+         "Editable flattened hair lock, root to tip. Vary width, bend, twist and overlaps. Adjust with tube_set_point.",
+         {{"points", T::String, "At least three x,y,z[,radius] guide points.", true},
+          {"parent_id", T::Number, "Parent mane guide ID for a secondary lock.", false},
+          {"radius", T::Number, "Base half width.", false},
+          {"thickness", T::Number, "Thickness ratio 0.05..1.", false},
+          {"turn", T::Number, "Root rotation in degrees.", false},
+          {"twist", T::Number, "Rotation along the lock.", false},
+          {"taper_end", T::Number, "Tip taper fraction.", false},
+          {"name", T::String, "Part name.", false}},
+         [](Document& doc, const Args& a) -> CommandResult {
+             TubeShape s;
+             std::string err;
+             if (!parseTubePoints(argString(a, "points"), float(argNumber(a, "radius", 0.05)), s.points, err) ||
+                 s.points.size() < 3)
+                 return {false, "Need three or more valid guide points"};
+             s.profile = Profile::Ribbon;
+             s.thickness = 0.28f;
+             s.taperEnd = 0.75f;
+             s.taperStart = 0.1f;
+             if (const auto e = applyOptions(s, a); !e.empty()) return {false, e};
+             auto parent = argNumber(a, "parent_id", 0);
+             Json cards = doc.projectSettings["sculptCards"];
+             if (parent != 0 && (!(parent > 0 && parent <= UINT32_MAX && uint32_t(parent) == parent) ||
+                                 doc.partIndex(uint32_t(parent)) < 0 ||
+                                 !cards[std::to_string(uint32_t(parent))]["role"].asString().starts_with("mane")))
+                 return {false, "Unknown parent mane guide"};
+             int at = -1;
+             auto result = tubeAdd(doc, s, false, argString(a, "name", "Mane lock"), &at);
+             if (result.ok && at >= 0) {
+                 Json c = Json::object();
+                 c.set("name", doc.parts[at].name);
+                 c.set("role", parent == 0 ? "mane" : "mane_child");
+                 c.set("parent_id", parent);
+                 cards.set(std::to_string(doc.parts[at].id), c);
+                 doc.projectSettings.set("sculptCards", cards);
+                 result.message += " id=" + std::to_string(doc.parts[at].id);
+             }
+             return result;
+         }});
     reg.add({"tube_new",
              "Tube: sweep a clay tube along a smooth curve through 3D points (like drawing with a 3D pen). By default "
              "a new Tube Part whose points stay editable (tube_set_point, tube_insert_point, tube_delete_point) "

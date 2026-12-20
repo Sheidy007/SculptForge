@@ -8,10 +8,11 @@
 // QRemesh Guides, core/QRemeshGuides.h) draws the curves QRemesh follows.
 #include "app/App.h"
 #include "app/Demo.h"
-#include "app/Palettes.h"
-#include "app/Ui.h"
 #include "app/I18n.h"
+#include "app/Palettes.h"
 #include "app/Theme.h"
+#include "app/Ui.h"
+#include "core/SculptReview.h"
 
 #include "core/HardwareProfile.h"
 #include "core/KeepMasked.h"
@@ -887,6 +888,7 @@ CommandResult App::startQRemeshCommand(const Args& args) {
     job->keepOriginal = plan->keepOriginal;
     job->args = args;
     job->command = true;
+    job->commandScene = review::State::fingerprint(doc_);
     job->revision = doc_.undo.revision();
     job->plan = plan;
     job->commandOut = std::make_shared<QRemeshCommandResult>();
@@ -952,7 +954,8 @@ void App::pollQRemesh() {
     for (int i = 0; i < doc_.partCount(); ++i)
         if (doc_.parts[size_t(i)].id == job->part) index = i;
     if (index < 0 || doc_.partMesh(index).triangleCount() != job->triangles ||
-        (job->command && doc_.partUndo(index).revision() != job->revision)) {
+        (job->command && doc_.partUndo(index).revision() != job->revision) ||
+        (job->command && job->commandScene != review::State::fingerprint(doc_))) {
         const std::string skipped = "Quad Remesh skipped: the Part changed while it was being remeshed";
         if (job->command) finishCommand(false, skipped);
         else status_ = skipped;

@@ -9,6 +9,7 @@ import android.os.*;
 import android.provider.MediaStore;
 import java.io.*;
 import java.nio.ByteBuffer;
+import java.util.zip.*;
 
 // All input is private renderer output. No screen capture or gallery read permission.
 final class GalleryFilm {
@@ -16,7 +17,7 @@ final class GalleryFilm {
     private static String activeId="", result="idle";
     private static boolean running;
 
-    static synchronized String request(Context context,String id,int count,int seconds,int fps) {
+    static synchronized String request(Context context,String id,int count,int seconds,int fps,boolean accepted,boolean archive) {
         if (Build.VERSION.SDK_INT<29) return "error: Requires Android 10";
         if (!id.matches("[0-9a-f]{32}")) return "error: Open a recorded project";
         if (seconds<0) return activeId.equals(id) ? result : "idle";
@@ -27,14 +28,70 @@ final class GalleryFilm {
         result="running 0/"+timing.frames;
         new Thread(()->{
             String answer;
-            try { answer=publish(context,id,timing); }
+            try {
+                File folder=new File(context.getFilesDir(),"ProjectFilms/"+id);
+                if(archive) answer=archive(context,folder,count);
+                else {
+                    int[] indices=new int[count];
+                    int used=0;
+                    for(int i=0;i<count;i++)
+                        if(!accepted||!new File(folder,i+".skip").exists())indices[used++]=i;
+                    if(used==0)throw new IOException("No accepted frames");
+                    answer=publish(context,id,new FilmTiming(used,seconds,fps),indices);
+                }
+            }
             catch (Exception e) { answer="error: "+e.getClass().getSimpleName()+" "+e.getMessage(); }
             synchronized(GalleryFilm.class) { running=false; result=answer; }
         },"SculptForge-MP4").start();
         return result;
     }
 
-    private static String publish(Context context,String id,FilmTiming timing) throws Exception {
+    private static void entry(ZipOutputStream zip,File source,String dest) throws IOException {
+        zip.putNextEntry(new ZipEntry(dest));
+        try(InputStream input=new BufferedInputStream(new FileInputStream(source))){
+            byte[] bytes=new byte[65536];
+            int n;
+            while((n=input.read(bytes))!=-1)zip.write(bytes,0,n);
+        }
+        zip.closeEntry();
+    }
+
+    private static String archive(Context context,File folder,int count) throws IOException {
+        ContentResolver resolver=context.getContentResolver();
+        ContentValues values=new ContentValues();
+        String name="SculptForge-"+System.currentTimeMillis()+".zip";
+        values.put(MediaStore.Downloads.DISPLAY_NAME,name);
+        values.put(MediaStore.Downloads.MIME_TYPE,"application/zip");
+        values.put(MediaStore.Downloads.RELATIVE_PATH,"Download/SculptForge");
+        values.put(MediaStore.Downloads.IS_PENDING,1);
+        Uri uri=resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,values);
+        if(uri==null)throw new IOException("Cannot reserve archive");
+        boolean done=false;
+        File project=new File(folder,"export.sfproj");
+        try {
+            try(OutputStream output=resolver.openOutputStream(uri);
+                ZipOutputStream zip=new ZipOutputStream(new BufferedOutputStream(output))){
+                zip.setLevel(0);
+                entry(zip,project,"project.sfproj");
+                for(int i=0;i<count;i++){
+                    String path="ProjectFilms/"+folder.getName()+"/"+i;
+                    entry(zip,new File(folder,i+".jpg"),path+".jpg");
+                    File skip=new File(folder,i+".skip");
+                    if(skip.exists())entry(zip,skip,path+".skip");
+                }
+            }
+            values.clear();
+            values.put(MediaStore.Downloads.IS_PENDING,0);
+            if(resolver.update(uri,values,null,null)!=1)throw new IOException("Archive publish failed");
+            done=true;
+            return "saved Download/SculptForge/"+name+" "+uri;
+        } finally {
+            if(!done)resolver.delete(uri,null,null);
+            project.delete();
+        }
+    }
+
+    private static String publish(Context context,String id,FilmTiming timing,int[] indices) throws Exception {
         ContentResolver resolver=context.getContentResolver();
         String name="SculptForge-"+System.currentTimeMillis()+".mp4";
         ContentValues values=new ContentValues();
@@ -49,7 +106,7 @@ final class GalleryFilm {
             File folder=new File(context.getFilesDir(),"ProjectFilms/"+id);
             try (ParcelFileDescriptor file=resolver.openFileDescriptor(uri,"rw")) {
                 if (file==null) throw new IOException("Gallery file unavailable");
-                encode(folder,file.getFileDescriptor(),timing);
+                encode(folder,file.getFileDescriptor(),timing,indices);
             }
             values.clear();
             values.put(MediaStore.Video.Media.IS_PENDING,0);
@@ -61,7 +118,7 @@ final class GalleryFilm {
         }
     }
 
-    private static void encode(File folder,FileDescriptor fd,FilmTiming t) throws Exception {
+    private static void encode(File folder,FileDescriptor fd,FilmTiming t,int[] indices) throws Exception {
         MediaCodec codec=MediaCodec.createEncoderByType("video/avc");
         MediaMuxer mux=null;
         try {
@@ -85,7 +142,7 @@ final class GalleryFilm {
                     if (sent==t.frames) {
                         codec.queueInputBuffer(slot,0,0,t.micros(sent),MediaCodec.BUFFER_FLAG_END_OF_STREAM);
                     } else {
-                        int sample=t.sample(sent);
+                        int sample=indices[t.sample(sent)];
                         if (sample!=last) {
                             Bitmap b=BitmapFactory.decodeFile(new File(folder,sample+".jpg").getPath());
                             if (b==null || b.getWidth()!=SIDE || b.getHeight()!=SIDE)

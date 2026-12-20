@@ -3,6 +3,8 @@
 #include "core/Document.h"
 #include "core/Image.h"
 #include <filesystem>
+#include <fstream>
+#include <iomanip>
 #include <random>
 #include <sstream>
 
@@ -13,7 +15,7 @@ constexpr int side = 720;
 // A Part switch, a camera orbit and idle redraws alone must never grow the recording.
 inline std::string sceneKey(const Document& doc) {
     std::ostringstream s;
-    s << doc.splatsVersion << ':';
+    s << std::setprecision(9) << doc.splatsVersion << ':';
     for (int i=0; i<doc.partCount(); ++i) {
         const Part& p = doc.parts[size_t(i)];
         s << p.id << '/' << doc.partUndo(i).revision() << '/' << doc.partMesh(i).triangleCount()
@@ -42,6 +44,17 @@ struct Recording {
     fs::path folder;
     int count = 0;
     bool paused = false;
+    std::string provisional;
+    int trialIndex = -1;
+    void finishTrial(bool accept) {
+        if (accept && trialIndex >= 0) {
+            std::error_code ec;
+            fs::remove(folder / (std::to_string(trialIndex) + ".skip"), ec);
+            if (ec) failure = "Could not mark accepted trial frame";
+        }
+        trialIndex = -1;
+        provisional.clear();
+    }
 
     bool attach(Document& doc, const fs::path& root) {
         std::string key = doc.projectSettings["filmId"].asString();
@@ -69,6 +82,23 @@ struct Recording {
         if (fs::exists(dest,ec) || ec || image.width!=side || image.height!=side ||
             image.rgba.size()!=size_t(side*side*4)) { failure="Invalid or duplicate frame"; return false; }
         if (!image.saveJpg(tmp.string(),90,failure)) return false;
+        if (!provisional.empty()) {
+            std::ofstream marker(folder / (std::to_string(count) + ".skip"));
+            marker << provisional;
+            marker.close();
+            if (!marker) {
+                failure = "Cannot mark trial frame";
+                return false;
+            }
+            trialIndex = count;
+            provisional.clear();
+        } else {
+            fs::remove(folder / (std::to_string(count) + ".skip"), ec);
+            if (ec) {
+                failure = "Cannot clear stale trial marker";
+                return false;
+            }
+        }
         fs::rename(tmp,dest,ec);
         if (ec) { failure="Cannot commit frame"; return false; }
         ++count;

@@ -11,15 +11,19 @@ namespace sf::film {
 // One interactive window on Android. Never accept an input or output path from MCP.
 inline Recording recording;
 
-inline std::string gallery(int seconds, int fps) {
+inline std::string gallery(int seconds, int fps, bool accepted = false, bool archive = false) {
 #ifdef __ANDROID__
     auto* env=static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
     if (!env || env->PushLocalFrame(8)<0) return "error: JNI unavailable";
     jobject activity=static_cast<jobject>(SDL_GetAndroidActivity());
     jclass cls=activity ? env->GetObjectClass(activity) : nullptr;
-    jmethodID call=cls ? env->GetMethodID(cls,"projectFilm","(Ljava/lang/String;III)Ljava/lang/String;") : nullptr;
+    jmethodID call =
+        cls ? env->GetMethodID(cls, "projectFilm", "(Ljava/lang/String;IIIZZ)Ljava/lang/String;") : nullptr;
     jstring id=call ? env->NewStringUTF(recording.id.c_str()) : nullptr;
-    auto value=id ? static_cast<jstring>(env->CallObjectMethod(activity,call,id,jint(recording.count),jint(seconds),jint(fps))) : nullptr;
+    auto value =
+        id ? static_cast<jstring>(env->CallObjectMethod(activity, call, id, jint(recording.count), jint(seconds),
+                                                        jint(fps), jboolean(accepted), jboolean(archive)))
+           : nullptr;
     std::string answer="error: Android export unavailable";
     if (env->ExceptionCheck()) env->ExceptionClear();
     else if (value) {
@@ -34,6 +38,8 @@ inline std::string gallery(int seconds, int fps) {
 #else
     (void)seconds;
     (void)fps;
+    (void)accepted;
+    (void)archive;
     return "error: Requires Android";
 #endif
 }

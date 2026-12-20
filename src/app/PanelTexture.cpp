@@ -8,10 +8,11 @@
 // texture with the UV layout over it. Everything but Auto UV and the file dialogs goes through commands,
 // so it is undoable and scriptable.
 #include "app/App.h"
-#include "app/NativeDialog.h"
 #include "app/Demo.h"
-#include "app/Ui.h"
+#include "app/NativeDialog.h"
 #include "app/TextureSizeCombo.h"
+#include "app/Ui.h"
+#include "core/SculptReview.h"
 
 #include "core/VertexPaint.h"
 #include "core/TextureTransfer.h"
@@ -226,6 +227,7 @@ void App::startAutoUv(int resolution, bool keepTexture, bool command) {
     auto job = std::make_unique<AutoUvJob>();
     job->keepTexture = keepTexture;
     job->command = command;
+    if (command) job->commandScene = review::State::fingerprint(doc_);
     job->progress = std::make_shared<std::atomic<float>>(0.0f);
     job->cancel = std::make_shared<std::atomic<bool>>(false);
     job->result = std::make_shared<AutoUvResult>();
@@ -322,7 +324,8 @@ void App::pollAutoUv() {
     int index = -1;
     for (int i = 0; i < doc_.partCount(); ++i)
         if (doc_.parts[size_t(i)].id == job->part) index = i;
-    if (index < 0 || doc_.partMesh(index).triangleCount() != job->triangles) {
+    if (index < 0 || doc_.partMesh(index).triangleCount() != job->triangles ||
+        (job->command && job->commandScene != review::State::fingerprint(doc_))) {
         finish(false, "Auto UV skipped: the mesh changed while it was being unwrapped");
         return;
     }

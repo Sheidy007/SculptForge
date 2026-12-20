@@ -1804,6 +1804,7 @@ private:
     CommandResult startGenerateCommand(const std::string& name, const Args& args);
     void pollGenerateCommand();
     struct AutoUvJob {
+        std::string commandScene;
         std::future<bool> done;
         std::shared_ptr<std::atomic<float>> progress;
         std::shared_ptr<std::atomic<bool>> cancel;
@@ -2124,6 +2125,7 @@ private:
     bool voxelSwapOk_ = false; // Proceed anyway was pressed: the next startVoxelRemesh goes on (once)
     void pollQRemesh();
     struct QRemeshJob {
+        std::string commandScene;
         std::future<bool> done;
         std::shared_ptr<std::atomic<float>> progress;
         std::shared_ptr<std::atomic<bool>> cancel;
@@ -3025,6 +3027,7 @@ private:
     // Boolean stays the synchronous command. Like uv_auto, the command returns at once and its result comes later
     // (commandRunning / takeCommandResult).
     struct BooleanMakeJob {
+        std::string commandScene;
         std::future<bool> done;
         std::shared_ptr<std::atomic<float>> progress;
         std::shared_ptr<std::atomic<bool>> cancel;

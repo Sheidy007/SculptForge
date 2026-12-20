@@ -44,6 +44,121 @@ inline CommandResult add(Document& d, Mesh m, std::string name, std::vector<uint
 }
 inline void install(CommandRegistry& reg) {
     using T = ParamSpec::Type;
+    reg.add({"sculpt_landmark",
+             "Add one observation on a calibrated plane. Distinct observations stay independent.",
+             {{"source", T::Number, "Reference index", true},
+              {"label", T::String, "Anatomical feature", true},
+              {"side", T::String, "left, right or center", true},
+              {"u", T::Number, "From image left", true},
+              {"v", T::Number, "From image top", true},
+              {"confidence", T::Number, "0..1", true}},
+             [](Document& d, const Args& a) -> CommandResult {
+                 double i = argNumber(a, "source", -1), u = argNumber(a, "u", -1), v = argNumber(a, "v", -1),
+                        confidence = argNumber(a, "confidence", -1);
+                 auto side = argString(a, "side"), label = argString(a, "label");
+                 if (!(i >= 0 && i < d.references.size() && int(i) == i && u >= 0 && u <= 1 && v >= 0 && v <= 1 &&
+                       confidence >= 0 && confidence <= 1) ||
+                     (side != "left" && side != "right" && side != "center") || label.empty() || label.size() > 96)
+                     return {false, "Invalid landmark"};
+                 auto& ref = d.references[size_t(i)];
+                 if (!ref.image || ref.mode != ReferenceMode::Scene || ref.sceneHeight <= 0 || ref.stretch <= 0)
+                     return {false, "Calibrate reference plane first"};
+                 Json c = d.projectSettings["sculptCards"][std::to_string(d.activePartInfo().id)];
+                 if (!c.isObject()) c = Json::object();
+                 Json points = Json::array(), point = Json::object();
+                 for (auto& p : c["points"].items())
+                     if (p["source"].asNumber() != i || p["side"].asString() != side || p["label"].asString() != label)
+                         points.push(p);
+                 if (points.size() >= 64) return {false, "64 landmarks per part"};
+                 point.set("source", i);
+                 point.set("label", label);
+                 point.set("side", side);
+                 point.set("confidence", confidence);
+                 point.set("u", u);
+                 point.set("v", v);
+                 point.set("reference", ref.name);
+                 glm::vec3 x, y, n;
+                 ref.axes(x, y, n);
+                 auto p = ref.origin +
+                          x * float(((ref.flipX ? 1 - u : u) - .5) * ref.sceneHeight * ref.aspect() * ref.stretch) +
+                          y * float(((ref.flipY ? 1 - v : v) - .5) * ref.sceneHeight);
+                 point.set("plane_position", vectorJson(p));
+                 point.set("plane_normal", vectorJson(n));
+                 point.set("calibration", review::calibration(d));
+                 points.push(point);
+                 c.set("points", points);
+                 card(d, c);
+                 return {true, point.dump()};
+             }});
+    reg.add({"mane_guide",
+             "Move a guide and its direct secondary locks by one smooth falloff along each curve. One grouped undo.",
+             {{"ids", T::String, "Exact root and child IDs separated by spaces", true},
+              {"at", T::Number, "Normalized guide index 0..1", true},
+              {"span", T::Number, "Normalized falloff width 0..1", true},
+              {"delta", T::String, "World x,y,z", true}},
+             [](Document& d, const Args& a) -> CommandResult {
+                 auto root = d.activePartInfo().id;
+                 float at = argNumber(a, "at", -1), span = argNumber(a, "span", -1);
+                 glm::vec3 delta;
+                 if (!(at >= 0 && at <= 1 && span > 0 && span <= 1) || !vectorArg(a, "delta", delta))
+                     return {false, "Invalid falloff or delta"};
+                 std::istringstream input(argString(a, "ids"));
+                 std::set<uint32_t> ids;
+                 uint32_t id;
+                 while (input >> id)
+                     if (!ids.insert(id).second) return {false, "Duplicate ID"};
+                 if (!input.eof() || ids.empty() || ids.size() > 24) return {false, "Expected 1..24 IDs"};
+                 std::vector<std::pair<int, Mesh>> prepared;
+                 size_t faces = 0;
+                 for (int i = 0; i < d.partCount(); i++) {
+                     auto& p = d.parts[i];
+                     auto& c = d.projectSettings["sculptCards"][std::to_string(p.id)];
+                     if (p.id != root && c["parent_id"].asNumber() != root) continue;
+                     if (!c["role"].asString().starts_with("mane")) continue;
+                     if (!ids.erase(p.id) || p.moved() || !p.visible || !tubeMatchesMesh(d.partMesh(i)))
+                         return {false, "Review visible unmodified guide group"};
+                     for (auto& other : d.parts)
+                         if (other.id != p.id && other.data == p.data) return {false, "Make linked guides independent"};
+                     auto shape = d.partMesh(i).tube;
+                     if (shape.points.size() < 2) return {false, "Not an editable guide"};
+                     for (size_t k = 0; k < shape.points.size(); k++) {
+                         float t = std::min(1.f, std::abs(float(k) / (shape.points.size() - 1) - at) / span);
+                         shape.points[k].position += delta * ((1 - t) * (1 - t) * (1 + 2 * t));
+                     }
+                     if (!tubeValidate(shape).empty()) return {false, "Invalid resulting guide"};
+                     auto m = tubeMesh(shape);
+                     if (!m.triangleCount() || (faces += m.triangleCount()) > 1000000)
+                         return {false, "Reduce group resolution"};
+                     prepared.emplace_back(i, std::move(m));
+                 }
+                 if (!ids.empty() || prepared.empty() ||
+                     std::none_of(prepared.begin(), prepared.end(), [&](auto& p) { return p.first == d.activePart; }))
+                     return {false, "Select the parent and supply its entire group"};
+                 auto batch = nextUndoSeq();
+                 for (auto& [i, m] : prepared) {
+                     d.selectPart(i);
+                     d.replaceMeshUndoable(std::move(m), "Mane guide");
+                     d.undo.lastUndo()->batch = batch;
+                 }
+                 d.selectPart(d.partIndex(root));
+                 return {true, "Updated " + std::to_string(prepared.size()) + " locks"};
+             }});
+    reg.add({"mane_visibility",
+             "Show or hide all parts tagged with a mane role.",
+             {{"visible", T::Bool, "Show all mane parts", true}},
+             [](Document& d, const Args& a) -> CommandResult {
+                 int changed = 0;
+                 for (auto& p : d.parts) {
+                     auto& c = d.projectSettings["sculptCards"][std::to_string(p.id)];
+                     if (c["name"].asString() == p.name && c["role"].asString().starts_with("mane")) {
+                         p.visible = argBool(a, "visible", false);
+                         ++changed;
+                     }
+                 }
+                 if (!changed) return {false, "No tagged mane parts"};
+                 d.modified = true;
+                 return {true, "Set visibility on " + std::to_string(changed) + " locks"};
+             }});
     reg.add({"sculpt_card",
              "Store active Part role, parent and reference observations. Refresh after recalibration.",
              {{"role", T::String, "Anatomical role", true},
@@ -119,8 +234,10 @@ inline void install(CommandRegistry& reg) {
     reg.add({"sculpt_move",
              "Smooth local move on active mesh. Local coordinates, depth measured along normal. Honors masks and "
              "hidden vertices.",
-             {{"center", T::String, "x,y,z", true},
-              {"normal", T::String, "x,y,z", true},
+             {{"pick_id", T::String,
+               "Latest unobstructed frame_pick. Required in strict mode. Supplies center and normal.", false},
+              {"center", T::String, "Local x,y,z unless using pick_id", false},
+              {"normal", T::String, "Local x,y,z unless using pick_id", false},
               {"delta", T::String, "x,y,z", true},
               {"radius", T::Number, "Positive scene radius", true},
               {"depth", T::Number, "Positive half-depth", true}},
@@ -162,6 +279,7 @@ inline void install(CommandRegistry& reg) {
               {"thickness", T::Number, "Fraction of width", false},
               {"roll", T::Number, "Degrees", false}},
              [](Document& d, const Args& a) -> CommandResult {
+                 d.syncBvh();
                  TubeShape shape;
                  std::string error;
                  auto b = d.mesh.bounds();

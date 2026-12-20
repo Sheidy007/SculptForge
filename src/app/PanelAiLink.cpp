@@ -18,6 +18,7 @@
 // A background thread accepts and reads; everything else happens here on the main thread, one message at a time.
 #include "app/App.h"
 #include "app/ProjectFilm.h"
+#include "core/MemoryGuard.h"
 #include "core/SculptReview.h"
 #include <map>
 
@@ -155,27 +156,60 @@ struct App::AiLinkState {
     std::optional<Camera> reviewCamera;
     std::string reviewedScene;
     review::State review;
-    struct Frame { Camera cam; int size; std::string version; bool neutral; };
+    struct Frame {
+        Camera cam;
+        int size;
+        std::string version;
+        bool neutral;
+    };
     std::map<std::string, Frame> frames;
     std::optional<Camera> neutralCamera;
+    uint64_t rejectedStep = 0;
+    std::string pickId, pickPoint, pickNormal;
+    std::map<std::string, Image> neutralTiles;
+    void note(Document& d, const Json& id, const std::string& tool, bool ok, int64_t ms, int strokes = 0) {
+        if (!d.projectSettings["sculptPlan"].isObject()) return;
+        Json event = Json::object(), events = Json::array();
+        event.set("id", id.dump().substr(0, 96));
+        event.set("tool", tool);
+        event.set("stage", d.projectSettings["sculptPlan"]["stage"]);
+        event.set("part_id", double(d.activePartInfo().id));
+        event.set("before", review.token());
+        snapshot(d);
+        event.set("after", review.token());
+        event.set("ok", ok);
+        event.set("ms", double(ms));
+        event.set("strokes", strokes);
+        event.set("time", double(std::chrono::system_clock::to_time_t(std::chrono::system_clock::now())));
+        event.set("frame_count", film::recording.count);
+        if (review.trial) event.set("trial", review.trial->id);
+        const auto& old = d.projectSettings["sculptLog"];
+        for (size_t i = old.size() > 63 ? old.size() - 63 : 0; i < old.size(); ++i)
+            events.push(old[i]);
+        events.push(event);
+        d.projectSettings.set("sculptLog", events);
+        d.modified = true;
+    }
     Json snapshot(const Document& d) {
-        auto epoch=review.epoch;
-        if(review.sync(d)){
+        auto epoch = review.epoch;
+        if (review.sync(d)) {
             frames.clear();
+            pickId.clear();
+            neutralTiles.clear();
             neutralCamera.reset();
             reviewedScene.clear();
-            if(epoch!=review.epoch)reviewCamera.reset();
+            if (epoch != review.epoch) reviewCamera.reset();
         }
         return review.status();
     }
-    Json result(const Document& d,bool ok,int64_t ms) {
-        if(!policy::mcpToolAllowed("mesh_info",{}))return {};
-        auto out=snapshot(d);
-        out.set("ok",ok);
-        out.set("ms",double(ms));
-        out.set("active_id",double(d.activePartInfo().id));
-        out.set("undo_depth",double(d.undo.undoCount()));
-        out.set("triangles",double(d.mesh.triangleCount()));
+    Json result(const Document& d, bool ok, int64_t ms) {
+        if (!policy::mcpToolAllowed("mesh_info", {})) return {};
+        auto out = snapshot(d);
+        out.set("ok", ok);
+        out.set("ms", double(ms));
+        out.set("active_id", double(d.activePartInfo().id));
+        out.set("undo_depth", double(d.undo.undoCount()));
+        out.set("triangles", double(d.mesh.triangleCount()));
         return out;
     }
     link::AiLinkListener listener;
@@ -434,7 +468,11 @@ void App::pollAiLink() {
     for (auto& e : events) {
         if (e.kind == AiLinkState::Event::Kind::Connected) {
             s.reviewCamera.reset();
-            s.review.clear(); s.frames.clear(); s.neutralCamera.reset();
+            s.review.clear();
+            s.frames.clear();
+            s.neutralTiles.clear();
+            s.pickId.clear();
+            s.neutralCamera.reset();
             s.reviewedScene.clear();
             s.session = std::make_unique<link::AiLinkSession>(link::makePairingCode(), ai::localBridgeAvailable());
 #ifdef __ANDROID__
@@ -505,7 +543,9 @@ void App::pollAiLink() {
         auditLive(s.session->client(), r.call.name, r.call.args, done.ok, done.message, int64_t(ms));
         s.activity = activityLabel(r.call);
         s.activityError = !done.ok;
-        s.send(link::AiLinkSession::resultReply(r.call.id, done.ok, done.message,s.result(doc_,done.ok,ms)));
+        if (r.call.name == "qremesh" || r.call.name == "uv_auto" || r.call.name == "make_boolean_mesh")
+            s.note(doc_, r.call.id, r.call.name, done.ok, ms);
+        s.send(link::AiLinkSession::resultReply(r.call.id, done.ok, done.message, s.result(doc_, done.ok, ms)));
         if (aiPresentationMode()) { redrawIn(0.0); return; }
     }
     if (s.session->authorizedLocal() && commandRunning() && !s.running) return; // do not overlap a job surviving a reconnect
@@ -513,8 +553,8 @@ void App::pollAiLink() {
         auto& seq = *s.sequence;
         if (seconds() < seq.nextAt) { redrawIn(std::max(0.0, seq.nextAt - seconds())); return; }
         s.snapshot(doc_);
-        if (seq.version!=s.review.token() || activePartInfoId() != seq.part || !policyAllowsTool(commands_.find("stroke"), "stroke") ||
-            (audit::required() && !audit::writable())) {
+        if (seq.version != s.review.token() || activePartInfoId() != seq.part ||
+            !policyAllowsTool(commands_.find("stroke"), "stroke") || (audit::required() && !audit::writable())) {
             s.send(link::AiLinkSession::resultReply(seq.id, false, "Sequence stopped: active Part or policy changed"));
             s.sequence.reset();
             s.activityError = true;
@@ -530,7 +570,7 @@ void App::pollAiLink() {
             note.set("type", "text");
             note.set("text", seq.result);
             result.push(std::move(note));
-            s.send(link::AiLinkSession::contentReply(seq.id, std::move(result), !ok,s.result(doc_,ok,0)));
+            s.send(link::AiLinkSession::contentReply(seq.id, std::move(result), !ok, s.result(doc_, ok, 0)));
             s.sequence.reset();
             s.activityError = !ok;
             redrawIn(0.0);
@@ -548,6 +588,7 @@ void App::pollAiLink() {
             doc_.undo.lastUndo()->batch=seq.undoGroup;
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
         auditLive(s.session->client(), "stroke", args, lastCommandOk_, status_, int64_t(ms));
+        s.note(doc_, seq.id, "stroke", lastCommandOk_, ms, lastCommandOk_ ? 1 : 0);
         seq.result += std::to_string(seq.next + 1) + ": " + status_ + " (" + std::to_string(ms) + " ms)\n";
         if (!lastCommandOk_ || commandRunning()) {
             s.send(link::AiLinkSession::resultReply(seq.id, false, "Sequence stopped after " + std::to_string(seq.next) + " completed strokes. " + seq.result));
@@ -555,7 +596,7 @@ void App::pollAiLink() {
             s.activityError = true;
         } else {
             s.snapshot(doc_);
-            seq.version=s.review.token();
+            seq.version = s.review.token();
             ++seq.next;
             seq.nextAt = seconds() + 0.18; // visible result before the next stroke
         }
@@ -704,27 +745,46 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
         return int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
     };
     s.snapshot(doc_);
-    auto deny=[&](const std::string& why){
-        s.activityError=true;
-        s.send(link::AiLinkSession::resultReply(call.id,false,why,s.result(doc_,false,elapsedMs())));
+    auto deny = [&](const std::string& why) {
+        s.activityError = true;
+        s.send(link::AiLinkSession::resultReply(call.id, false, why, s.result(doc_, false, elapsedMs())));
     };
-    bool strict=doc_.projectSettings["sculptPlan"]["strict"].asBool();
-    const bool read=call.name=="sculpt_context" || call.name=="viewport_multiview" ||
-        call.name=="frame_pick" || call.name=="surface_pick" || call.name=="sculpt_sections" ||
-        call.name=="mesh_check" || call.name=="scene_overview" || call.name=="sculpt_checkpoint";
-    if((!call.expectedVersion.empty() && call.expectedVersion!=s.review.token()) ||
-       (strict && !read && call.name!="project_timelapse" && call.expectedVersion.empty())) {
-        deny("stale_version: refresh sculpt_status and review before editing");return;
+    bool strict = doc_.projectSettings["sculptPlan"]["strict"].asBool();
+    const bool read = call.name == "sculpt_context" || call.name == "viewport_multiview" || call.name == "frame_pick" ||
+                      call.name == "surface_pick" || call.name == "sculpt_sections" || call.name == "mesh_check" ||
+                      call.name == "scene_overview" || call.name == "sculpt_checkpoint";
+    if ((!call.expectedVersion.empty() && call.expectedVersion != s.review.token()) ||
+        (strict && !read && call.name != "project_timelapse" && call.expectedVersion.empty())) {
+        deny("stale_version: refresh sculpt_status and review before editing");
+        return;
     }
-    if((call.name=="sculpt_merge_copy"||call.name=="sculpt_move"||call.name=="sculpt_lid")&&
-        (call.expectedVersion.empty()||!call.expectedPartId)){
-        deny("Supply expected_version and expected_part_id from sculpt_status");return;
+    if ((call.name == "mane_guide" || call.name == "sculpt_landmark" || call.name == "sculpt_merge_copy" ||
+         call.name == "sculpt_move" || call.name == "sculpt_lid") &&
+        (call.expectedVersion.empty() || !call.expectedPartId)) {
+        deny("Supply expected_version and expected_part_id from sculpt_status");
+        return;
     }
-    if(strict && call.name=="reference_compare"){deny("Strict mode requires visual assessment");return;}
-    if(s.review.trial && !read && call.name!="sculpt_trial"){
-        auto& trial=*s.review.trial;
-        if(trial.base!=s.review.token() || (call.name!="stroke" && call.name!="transform" && call.name!="sculpt_move")){
-            deny("Only one synchronous stroke, transform or sculpt_move per trial. Resolve trial first.");return;
+    if (strict && call.name == "reference_compare") {
+        deny("Strict mode requires visual assessment");
+        return;
+    }
+    if (!read && s.session->authorizedLocal()) {
+        size_t need = commandMemoryNeed(doc_.mesh, call.name, call.args);
+        if (call.name == "sculpt_move") need = doc_.mesh.memoryBytes() * 2;
+        if (call.name == "sculpt_merge_copy")
+            for (int i = 0; i < doc_.partCount(); i++)
+                if (doc_.parts[i].visible) need += doc_.partMesh(i).memoryBytes() * 2;
+        if (need && !checkMemory(need).enough) {
+            deny("Insufficient memory. Save a recovery project and reduce working set.");
+            return;
+        }
+    }
+    if (s.review.trial && !read && call.name != "sculpt_trial") {
+        auto& trial = *s.review.trial;
+        if (trial.base != s.review.token() ||
+            (call.name != "stroke" && call.name != "transform" && call.name != "sculpt_move")) {
+            deny("Only one synchronous stroke, transform or sculpt_move per trial. Resolve trial first.");
+            return;
         }
     }
     if (call.expectedPartId && call.expectedPartId != doc_.activePartInfo().id) {
@@ -749,7 +809,7 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
         }
         AiLinkState::Sequence seq;
         seq.id = call.id;
-        seq.version=s.review.token();
+        seq.version = s.review.token();
         seq.part = activePartInfoId();
         if (argBool(call.args,"group_undo",false)) seq.undoGroup=nextUndoSeq();
         for (const Json& item : list.items()) {
@@ -780,29 +840,52 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
         bool ok = true;
         Json content = aiLiveTool(call.name, call.args, ok);
         s.activityError = !ok;
+        if (call.name == "sculpt_trial")
+            s.note(doc_, call.id, call.name + "." + argString(call.args, "action"), ok, elapsedMs());
         auditLive(s.session->client(), call.name, call.args, ok, ok ? "" : "failed", elapsedMs()); // (never the image)
-        s.send(link::AiLinkSession::contentReply(call.id, std::move(content), !ok, s.result(doc_,ok,elapsedMs())));
+        s.send(link::AiLinkSession::contentReply(call.id, std::move(content), !ok, s.result(doc_, ok, elapsedMs())));
         return;
     }
     // As if typed in the console; the steps it adds to the history say who made them.
     const uint32_t part = activePartInfoId();
     const size_t before = doc_.undo.undoCount();
     const uint64_t revision = doc_.undo.revision();
-    runCommand(call.name, call.args);
+    Args effective = call.args;
+    if (call.name == "sculpt_move" && (strict || effective.contains("pick_id"))) {
+        if (s.pickId.empty() || argString(effective, "pick_id") != s.pickId) {
+            deny("Use frame_pick on a visible active surface first");
+            return;
+        }
+        effective["center"] = s.pickPoint;
+        effective["normal"] = s.pickNormal;
+    }
+    runCommand(call.name, effective);
     if (lastCommandOk_ && call.name == "sculpt_context") {
         Json context;
         std::string error;
         if (Json::parseStrict(status_, context, error) && context.isObject()) {
             context.set("background", inBackground_);
-            context.set("review",s.snapshot(doc_));
-            auto card=doc_.projectSettings["sculptCards"][std::to_string(activePartInfoId())];
-            if(card.isObject()&&card["name"].asString()==doc_.activePartInfo().name){
-                if(card.has("landmarks"))card.set("needs_review",card["calibration"].asString()!=review::calibration(doc_));
-                context.set("card",card);
+            context.set("review", s.snapshot(doc_));
+            auto card = doc_.projectSettings["sculptCards"][std::to_string(activePartInfoId())];
+            if (card.isObject() && card["name"].asString() == doc_.activePartInfo().name) {
+                if (card.has("landmarks"))
+                    card.set("needs_review", card["calibration"].asString() != review::calibration(doc_));
+                Json points = Json::array();
+                for (auto p : card["points"].items()) {
+                    p.set("needs_review", p["calibration"].asString() != review::calibration(doc_));
+                    p.set("calibration", Json());
+                    points.push(p);
+                }
+                card.set("points", points);
+                context.set("card", card);
             }
-            context.set("units","scene, Y up, front +Z");
-            context.set("next",s.review.trial?"sculpt_review, sculpt_trial":s.review.complete()?"sculpt_stage, sculpt_help":"sculpt_review, frame_pick, sculpt_help");
-            context.set("history",doc_.projectSettings["sculptHistory"]);
+            context.set("units", "scene, Y up, front +Z");
+            context.set("next", s.review.trial        ? "sculpt_review, sculpt_trial"
+                                : s.review.complete() ? "sculpt_stage, sculpt_help"
+                                                      : "sculpt_review, frame_pick, sculpt_help");
+            context.set("history", doc_.projectSettings["sculptHistory"]);
+            const auto& log = doc_.projectSettings["sculptLog"];
+            if (log.size()) context.set("last_operation", log[log.size() - 1]);
             status_ = context.dump();
         }
     }
@@ -813,9 +896,17 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
     s.activityError = !lastCommandOk_;
     labelAiUndo(part, before, revision);
     auditLive(s.session->client(), call.name, call.args, lastCommandOk_, status_, elapsedMs());
+    if (!read && (doc_.undo.revision() != revision || activePartInfoId() != part) && s.review.epoch == doc_.liveEpoch)
+        s.note(doc_, call.id, call.name, lastCommandOk_, elapsedMs(), call.name == "stroke" && lastCommandOk_ ? 1 : 0);
     s.snapshot(doc_);
-    if(s.review.trial && !read)s.review.trial->after=s.review.token();
-    s.send(link::AiLinkSession::resultReply(call.id,lastCommandOk_,status_,s.result(doc_,lastCommandOk_,elapsedMs())));
+    if (s.review.trial && !read) {
+        auto& trial = *s.review.trial;
+        trial.after = s.review.token();
+        if (trial.base != trial.after && film::recording.id == doc_.projectSettings["filmId"].asString())
+            film::recording.provisional = trial.id;
+    }
+    s.send(link::AiLinkSession::resultReply(call.id, lastCommandOk_, status_,
+                                            s.result(doc_, lastCommandOk_, elapsedMs())));
 }
 
 uint32_t App::activePartInfoId() const { return doc_.activePartInfo().id; }
@@ -835,10 +926,11 @@ void App::labelAiUndo(uint32_t part, size_t before, uint64_t revision) {
 // The live-window tools
 // ---------------------------------------------------------------------------
 
-static const struct { const char* name; float yaw, pitch; } kLiveViews[] = {
-            {"front", 0, 0}, {"back", 180, 0}, {"right", 90, 0}, {"left", -90, 0},
-            {"top", 0, -89}, {"bottom", 0, 89}, {"three_quarter", 35, -15},
-            {"left30",-30,0},{"right30",30,0},{"left45",-45,0},{"right45",45,0},{"left60",-60,0},{"right60",60,0}};
+static const struct { const char* name; float yaw, pitch;
+} kLiveViews[] = {{"front", 0, 0},    {"back", 180, 0},   {"right", 90, 0},           {"left", -90, 0},
+                  {"top", 0, -89},    {"bottom", 0, 89},  {"three_quarter", 35, -15}, {"left30", -30, 0},
+                  {"right30", 30, 0}, {"left45", -45, 0}, {"right45", 45, 0},         {"left60", -60, 0},
+                  {"right60", 60, 0}};
 
 bool App::aiApplyView(const Args& args, std::string& error) {
     const std::string preset = argString(args, "preset");
@@ -1212,109 +1304,167 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
         text(file.filename().string());
         return content;
     }
-    if(name=="frame_pick"){
-        auto it=aiLink_->frames.find(argString(args,"frame_id"));
-        if(it==aiLink_->frames.end()||it->second.version!=aiLink_->review.token())return fail("stale_frame: refresh sculpt_review");
-        const auto& f=it->second;
-        float u=argNumber(args,"u",-1),v=argNumber(args,"v",-1),radius=argNumber(args,"radius",0);
-        if(!(u>=0&&u<=1&&v>=0&&v<=1&&radius>=0&&std::isfinite(radius)))return fail("Invalid tile coordinates or radius");
-        glm::vec3 o,dir,point{};
-        f.cam.screenRay(u,v,1,1,o,dir);
-        Json hit=Json::object();
-        auto vec=[](glm::vec3 p){Json a=Json::array();a.push(p.x);a.push(p.y);a.push(p.z);return a;};
-        float nearDist=std::numeric_limits<float>::infinity();
-        int front=-1;
-        for(int i=0;i<doc_.partCount();i++){
-            const auto& part=doc_.parts[i];
-            if(!part.visible||!doc_.partMesh(i).triangleCount())continue;
-            auto inv=glm::inverse(part.transform);
+    if (name == "frame_pick") {
+        aiLink_->pickId.clear();
+        doc_.syncBvh();
+        auto it = aiLink_->frames.find(argString(args, "frame_id"));
+        if (it == aiLink_->frames.end() || it->second.version != aiLink_->review.token())
+            return fail("stale_frame: refresh sculpt_review");
+        const auto& f = it->second;
+        float u = argNumber(args, "u", -1), v = argNumber(args, "v", -1), radius = argNumber(args, "radius", 0);
+        if (!(u >= 0 && u <= 1 && v >= 0 && v <= 1 && radius >= 0 && std::isfinite(radius)))
+            return fail("Invalid tile coordinates or radius");
+        glm::vec3 o, dir, point{};
+        f.cam.screenRay(u, v, 1, 1, o, dir);
+        Json hit = Json::object();
+        auto vec = [](glm::vec3 p) {
+            Json a = Json::array();
+            a.push(p.x);
+            a.push(p.y);
+            a.push(p.z);
+            return a;
+        };
+        float nearDist = std::numeric_limits<float>::infinity();
+        int front = -1;
+        for (int i = 0; i < doc_.partCount(); i++) {
+            const auto& part = doc_.parts[i];
+            if (!part.visible || !doc_.partMesh(i).triangleCount()) continue;
+            auto inv = glm::inverse(part.transform);
             RayHit h;
-            if(!doc_.partBvh(i).raycast(doc_.partMesh(i),glm::vec3(inv*glm::vec4(o,1)),glm::normalize(glm::mat3(inv)*dir),h))continue;
-            glm::vec3 p(part.transform*glm::vec4(h.position,1));
-            float dist=glm::dot(p-o,dir);
-            if(!(dist>=0&&dist<nearDist))continue;
-            front=i;point=p;nearDist=dist;
-            hit.set("visible_id",double(part.id));hit.set("triangle",double(h.triangle));
-            hit.set("position",vec(p));hit.set("normal",vec(glm::normalize(glm::transpose(glm::mat3(inv))*h.normal)));
-            hit.set("local_position",vec(h.position));hit.set("local_normal",vec(h.normal));
+            if (!doc_.partBvh(i).raycast(doc_.partMesh(i), glm::vec3(inv * glm::vec4(o, 1)),
+                                         glm::normalize(glm::mat3(inv) * dir), h))
+                continue;
+            glm::vec3 p(part.transform * glm::vec4(h.position, 1));
+            float dist = glm::dot(p - o, dir);
+            if (!(dist >= 0 && dist < nearDist)) continue;
+            front = i;
+            point = p;
+            nearDist = dist;
+            hit.set("visible_id", double(part.id));
+            hit.set("triangle", double(h.triangle));
+            hit.set("position", vec(p));
+            hit.set("normal", vec(glm::normalize(glm::transpose(glm::mat3(inv)) * h.normal)));
+            hit.set("local_position", vec(h.position));
+            hit.set("local_normal", vec(h.normal));
         }
-        hit.set("target_id",double(activePartInfoId()));
-        hit.set("occluded",front>=0&&front!=doc_.activePart);
-        hit.set("status",front<0?"miss":front==doc_.activePart?"hit":"blocked");
+        hit.set("target_id", double(activePartInfoId()));
+        hit.set("occluded", front >= 0 && front != doc_.activePart);
+        hit.set("status", front < 0 ? "miss" : front == doc_.activePart ? "hit" : "blocked");
+        if (front == doc_.activePart) {
+            auto coords = [](const Json& v) {
+                std::ostringstream st;
+                st << std::setprecision(9) << v[0].asNumber() << "," << v[1].asNumber() << "," << v[2].asNumber();
+                return st.str();
+            };
+            aiLink_->pickId = film::newId();
+            aiLink_->pickPoint = coords(hit["local_position"]);
+            aiLink_->pickNormal = coords(hit["local_normal"]);
+            hit.set("pick_id", aiLink_->pickId);
+        }
         text(hit.dump());
-        if(front<0)return content;
-        syncScene();Image img;RenderSettings clay;
-        clay.showMask=clay.showTexture=clay.showVertexPaint=clay.showSplats=clay.dimInactive=false;
-        clay.fullDetail=true;clay.litsphere=-1;
-        if(!aiRenderView(f.cam,f.size,f.size,img,err,f.neutral?&clay:nullptr))return fail(err);
-        auto ring=[&](glm::vec3 p){
-            auto q=f.cam.projection()*f.cam.view()*glm::vec4(p,1);
-            if(q.w<=0)return;
-            glm::vec2 center((1+q.x/q.w)*f.size/2,(1-q.y/q.w)*f.size/2);
-            float pixels=std::max(4.f,radius/f.cam.worldPerPixel(p,float(f.size)));
-            for(int y=0;y<f.size;y++)for(int x=0;x<f.size;x++){
-                if(std::abs(glm::length(glm::vec2(x,y)-center)-pixels)>1)continue;
-                auto px=&img.rgba[4*(y*f.size+x)];
-                px[0]=255;px[1]=front==doc_.activePart?220:25;px[2]=0;px[3]=255;
-            }
+        if (front < 0) return content;
+        syncScene();
+        Image img;
+        RenderSettings clay;
+        clay.showMask = clay.showTexture = clay.showVertexPaint = clay.showSplats = clay.dimInactive = false;
+        clay.fullDetail = true;
+        clay.litsphere = -1;
+        if (!aiRenderView(f.cam, f.size, f.size, img, err, f.neutral ? &clay : nullptr)) return fail(err);
+        auto ring = [&](glm::vec3 p) {
+            auto q = f.cam.projection() * f.cam.view() * glm::vec4(p, 1);
+            if (q.w <= 0) return;
+            glm::vec2 center((1 + q.x / q.w) * f.size / 2, (1 - q.y / q.w) * f.size / 2);
+            float pixels = std::max(4.f, radius / f.cam.worldPerPixel(p, float(f.size)));
+            for (int y = 0; y < f.size; y++)
+                for (int x = 0; x < f.size; x++) {
+                    if (std::abs(glm::length(glm::vec2(x, y) - center) - pixels) > 1) continue;
+                    auto px = &img.rgba[4 * (y * f.size + x)];
+                    px[0] = 255;
+                    px[1] = front == doc_.activePart ? 220 : 25;
+                    px[2] = 0;
+                    px[3] = 255;
+                }
         };
         ring(point);
-        if(argBool(args,"mirror",false)){point.x=-point.x;ring(point);}
-        if(!image(img))return fail("Cannot encode footprint");
+        if (argBool(args, "mirror", false)) {
+            point.x = -point.x;
+            ring(point);
+        }
+        if (!image(img)) return fail("Cannot encode footprint");
         return content;
     }
-    if(name=="sculpt_sections"){
-        const auto& m=doc_.mesh;
-        auto b=m.bounds();float scale=std::max(b.extent().x,b.extent().z);
-        if(!b.valid()||!(scale>0&&b.extent().y>0))return fail("No solid extent");
-        Image img;img.width=1000;img.height=200;img.rgba.assign(4*200000,255);
-        for(int k=0;k<5;k++){
-            float y=b.min.y+(k+.5f)*b.extent().y/5;
-            for(uint32_t i=0;i<m.triangles.size();++i){
-                if(m.triangleHidden(i))continue;
-                auto tri=m.triangles[i];glm::vec2 pts[2];int count=0;
-                for(int j=0;j<3;j++){
-                    auto a=m.positions[tri[j]],c=m.positions[tri[(j+1)%3]];
-                    if((a.y<y)==(c.y<y))continue;
-                    auto p=glm::mix(a,c,(y-a.y)/(c.y-a.y))-b.center();
-                    pts[count++]=glm::vec2(p.x,p.z)*(190/scale)+glm::vec2(100+k*200,100);
+    if (name == "sculpt_sections") {
+        const auto& m = doc_.mesh;
+        auto b = m.bounds();
+        float scale = std::max(b.extent().x, b.extent().z);
+        if (!b.valid() || !(scale > 0 && b.extent().y > 0)) return fail("No solid extent");
+        Image img;
+        img.width = 1000;
+        img.height = 200;
+        img.rgba.assign(4 * 200000, 255);
+        for (int k = 0; k < 5; k++) {
+            float y = b.min.y + (k + .5f) * b.extent().y / 5;
+            for (uint32_t i = 0; i < m.triangles.size(); ++i) {
+                if (m.triangleHidden(i)) continue;
+                auto tri = m.triangles[i];
+                glm::vec2 pts[2];
+                int count = 0;
+                for (int j = 0; j < 3; j++) {
+                    auto a = m.positions[tri[j]], c = m.positions[tri[(j + 1) % 3]];
+                    if ((a.y < y) == (c.y < y)) continue;
+                    auto p = glm::mix(a, c, (y - a.y) / (c.y - a.y)) - b.center();
+                    pts[count++] = glm::vec2(p.x, p.z) * (190 / scale) + glm::vec2(100 + k * 200, 100);
                 }
-                if(count!=2)continue;
-                int n=1+int(glm::length(pts[1]-pts[0])*2);
-                for(int j=0;j<=n;j++){
-                    auto p=glm::mix(pts[0],pts[1],float(j)/n);
-                    if(p.x>=0&&p.x<1000&&p.y>=0&&p.y<200)std::memset(&img.rgba[4*(int(p.y)*1000+int(p.x))],20,3);
+                if (count != 2) continue;
+                int n = 1 + int(glm::length(pts[1] - pts[0]) * 2);
+                for (int j = 0; j <= n; j++) {
+                    auto p = glm::mix(pts[0], pts[1], float(j) / n);
+                    if (p.x >= 0 && p.x < 1000 && p.y >= 0 && p.y < 200)
+                        std::memset(&img.rgba[4 * (int(p.y) * 1000 + int(p.x))], 20, 3);
                 }
             }
         }
         text("Active mesh local Y 10%,30%,50%,70%,90% left to right. +Z down.");
-        if(!image(img))return fail("Cannot encode sections");
+        if (!image(img)) return fail("Cannot encode sections");
         return content;
     }
-    if(name=="sculpt_trial"){
-        auto& state=aiLink_->review;
-        auto& trial=state.trial;
-        auto action=argString(args,"action");
-        if(!aiLink_->session->authorizedLocal() || !policyAllowsTool(commands_.find("undo"),"undo"))
+    if (name == "sculpt_trial") {
+        auto& state = aiLink_->review;
+        auto& trial = state.trial;
+        auto action = argString(args, "action");
+        if (!aiLink_->session->authorizedLocal() || !policyAllowsTool(commands_.find("undo"), "undo"))
             return fail("Trial requires local undo permission");
-        if(action=="begin"){
-            if(trial)return fail("Trial already open");
-            if(doc_.undo.canRedo())return fail("Resolve pending redo before trial");
-            trial=review::State::Trial{markHistory(doc_,HashScope::Everything),film::newId(),state.token(),state.token(),doc_.activeLayer};
-            text(state.status().dump());return content;
+        if (action == "begin") {
+            if (trial) return fail("Trial already open");
+            if (!checkMemory(doc_.mesh.memoryBytes() * 2).enough)
+                return fail("Insufficient memory for trial. Keep the recovery project.");
+            if (doc_.undo.canRedo() && doc_.undo.lastRedo()->seq != aiLink_->rejectedStep)
+                return fail("Resolve pending redo before trial");
+            trial = review::State::Trial{markHistory(doc_, HashScope::Everything), film::newId(), state.token(),
+                                         state.token(), doc_.activeLayer};
+            text(state.status().dump());
+            return content;
         }
-        if(!trial || trial->id!=argString(args,"trial_id"))return fail("Unknown trial");
-        if(action!="abandon" && trial->after!=state.token())return fail("External change. Review and abandon without rewriting manual work.");
-        if(action=="reject"){
-            auto result=restoreToMark(doc_,trial->mark,nextUndoSeq());
-            if(!result.exact)return fail("Restore unavailable: "+result.problem);
-            doc_.activeLayer=trial->layer;
-        }else if(action=="accept"){
-            if(trial->base==state.token() || aiLink_->reviewedScene.empty() ||
-               (doc_.projectSettings["sculptPlan"]["strict"].asBool()&&!state.complete()))
+        if (!trial || trial->id != argString(args, "trial_id")) return fail("Unknown trial");
+
+        if (action != "abandon" && trial->after != state.token())
+            return fail("External change. Review and abandon without rewriting manual work.");
+        if (action == "reject") {
+            auto result = restoreToMark(doc_, trial->mark, nextUndoSeq());
+            if (!result.exact) return fail("Restore unavailable: " + result.problem);
+            doc_.activeLayer = trial->layer;
+            if (result.undone && doc_.undo.lastRedo()) aiLink_->rejectedStep = doc_.undo.lastRedo()->seq;
+        } else if (action == "accept") {
+            if (trial->base == state.token() || aiLink_->reviewedScene.empty() ||
+                (doc_.projectSettings["sculptPlan"]["strict"].asBool() && !state.complete()))
                 return fail("Review edited trial before acceptance");
-        }else if(action!="abandon")return fail("Choose accept, reject or abandon");
-        trial.reset();text(action);return content;
+        } else if (action != "abandon")
+            return fail("Choose accept, reject or abandon");
+        if (film::recording.id == doc_.projectSettings["filmId"].asString())
+            film::recording.finishTrial(action == "accept");
+        trial.reset();
+        text(action);
+        return content;
     }
     if (name == "sculpt_stage") {
         const auto& previous=doc_.projectSettings["sculptPlan"];
@@ -1325,26 +1475,39 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
         if (!(stage>=1 && stage<=9 && stage<=current+1) || std::floor(stage)!=stage ||
             goal.empty() || goal.size()>1024 || note.empty() || note.size()>2048)
             return fail("Provide goal and note. Stages 1..9 advance one at a time.");
+        if (stage > current && (previous["strict"].asBool() || argBool(args, "strict", false))) {
+            for (auto& p : doc_.parts) {
+                auto card = doc_.projectSettings["sculptCards"][std::to_string(p.id)];
+                if (card["name"].asString() != p.name) continue;
+                auto role = card["role"].asString();
+                if (!p.visible && (role == "jaw" || role == "skull" || role == "head"))
+                    return fail("Show primary anatomy before advancing");
+                if (p.visible && current <= 4 && role.starts_with("mane"))
+                    return fail("Hide mane for the anatomy review");
+            }
+        }
         if (stage>current && (aiLink_->reviewedScene!=film::sceneKey(doc_) || !argBool(args,"verified",false)))
             return fail("Inspect current multiview, then supply verified=true and a visual assessment");
-        const bool strict=previous["strict"].asBool() || argBool(args,"strict",false);
-        auto& state=aiLink_->review;
-        auto worst=argString(args,"worst");
-        if(strict && stage>current && (!state.complete() || state.ticket.empty() ||
-           state.ticket!=argString(args,"receipt") || !state.checked.count(worst) || argString(args,"next_edit").empty()))
+        const bool strict = previous["strict"].asBool() || argBool(args, "strict", false);
+        auto& state = aiLink_->review;
+        auto worst = argString(args, "worst");
+        if (strict && stage > current &&
+            (!state.complete() || state.ticket.empty() || state.ticket != argString(args, "receipt") ||
+             !state.checked.count(worst) || argString(args, "next_edit").empty()))
             return fail("Need seven neutral full views, receipt, worst reviewed direction and next_edit");
         Json plan=Json::object();
-        plan.set("strict",strict);
-        plan.set("worst",worst);
-        plan.set("next_edit",argString(args,"next_edit"));
+        plan.set("strict", strict);
+        plan.set("worst", worst);
+        plan.set("next_edit", argString(args, "next_edit"));
         plan.set("goal",goal);
         plan.set("stage",stage);
         plan.set("note",note);
-        Json history=Json::array();
-        auto& old=doc_.projectSettings["sculptHistory"];
-        for(size_t i=old.size()>15?old.size()-15:0;i<old.size();++i)history.push(old[i]);
+        Json history = Json::array();
+        auto& old = doc_.projectSettings["sculptHistory"];
+        for (size_t i = old.size() > 15 ? old.size() - 15 : 0; i < old.size(); ++i)
+            history.push(old[i]);
         history.push(plan);
-        doc_.projectSettings.set("sculptHistory",history);
+        doc_.projectSettings.set("sculptHistory", history);
         doc_.projectSettings.set("sculptPlan",plan);
         doc_.modified=true;
         if (stage!=current) aiLink_->reviewedScene.clear();
@@ -1359,7 +1522,8 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
         const double seconds=argNumber(args,"seconds",15), fps=argNumber(args,"fps",8);
         if (!(seconds>=0 && seconds<=600 && fps>=1 && fps<=30) || std::floor(seconds)!=seconds || std::floor(fps)!=fps)
             return fail("Use integer seconds 0..600 and fps 1..30");
-        const auto answer=film::gallery(argBool(args,"status",false) ? -1 : int(seconds),int(fps));
+        const auto answer = film::gallery(argBool(args, "status", false) ? -1 : int(seconds), int(fps),
+                                          argBool(args, "accepted_only", false));
         if (answer.rfind("error:",0)==0) return fail(answer);
         text(answer+" recorded="+std::to_string(rec.count)+" "+rec.failure);
         return content;
@@ -1393,6 +1557,7 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
         cam.ortho = true;
         cam.aspect = 1;
         cam.roll = 0;
+        cam.shift = glm::vec2(0);
         cam.frame(bounds);
         if (args.contains("center") || args.contains("radius")) {
             glm::vec3 center;
@@ -1406,20 +1571,20 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
             if (!aiLink_->reviewCamera) return fail("Capture framing=start first");
             cam=*aiLink_->reviewCamera;
         } else if (framing=="start") aiLink_->reviewCamera=cam;
-        const bool neutral=argBool(args,"neutral",false);
-        const bool sheet=argBool(args,"sheet",false);
-        const bool full=neutral && !args.contains("center") && !args.contains("radius") && framing.empty();
-        if(full){
-            if(!aiLink_->neutralCamera){
-                cam.frameSphere(bounds.center(),glm::length(bounds.extent())*.55f);
-                aiLink_->neutralCamera=cam;
+        const bool neutral = argBool(args, "neutral", false);
+        const bool sheet = argBool(args, "sheet", false);
+        const bool full = neutral && !args.contains("center") && !args.contains("radius") && framing.empty();
+        if (full) {
+            if (!aiLink_->neutralCamera) {
+                cam.frameSphere(bounds.center(), glm::length(bounds.extent()) * .55f);
+                aiLink_->neutralCamera = cam;
             }
-            cam=*aiLink_->neutralCamera;
+            cam = *aiLink_->neutralCamera;
         }
         std::set<std::string> directions;
         std::vector<std::string> labels;
         while (input >> preset) {
-            if(!directions.insert(preset).second)return fail("Duplicate view");
+            if (!directions.insert(preset).second) return fail("Duplicate view");
             labels.push_back(preset);
             if (views.size() >= 3) return fail("Choose up to three views");
             bool found = false;
@@ -1435,36 +1600,73 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
             if (!found) return fail("Unknown preset: " + preset);
         }
         if (views.empty()) return fail("Choose at least one view");
-        if(aiLink_->frames.size()+views.size()>48)aiLink_->frames.clear();
-        Json manifest=Json::array();
+        if (aiLink_->frames.size() + views.size() > 48) aiLink_->frames.clear();
+        auto began = std::chrono::steady_clock::now();
+        int64_t renderUs = 0;
+        int cached = 0;
+        Json manifest = Json::array();
         Image grid;
-        if(sheet){grid.width=int(size)*int(views.size());grid.height=int(size);grid.rgba.resize(grid.width*grid.height*4);}
+        if (sheet) {
+            grid.width = int(size) * int(views.size());
+            grid.height = int(size);
+            grid.rgba.resize(grid.width * grid.height * 4);
+        }
         RenderSettings clay;
-        clay.showMask=clay.showTexture=clay.showVertexPaint=clay.showSplats=clay.dimInactive=false;
-        clay.fullDetail=true;clay.litsphere=-1;
-        for(size_t i=0;i<views.size();++i){
+        clay.showMask = clay.showTexture = clay.showVertexPaint = clay.showSplats = clay.dimInactive = false;
+        clay.fullDetail = true;
+        clay.litsphere = -1;
+        for (size_t i = 0; i < views.size(); ++i) {
             Image img;
-            if(!aiRenderView(views[i],int(size),int(size),img,err,neutral?&clay:nullptr))return fail("Cannot render: "+err);
-            if(sheet){
-                for(int y=0;y<img.height;++y)
-                    std::memcpy(grid.rgba.data()+4*(grid.width*y+i*img.width),img.rgba.data()+4*img.width*y,4*img.width);
-            }else if(!image(img))return fail("Cannot encode PNG");
-            const auto id=film::newId();
-            auto& frames=aiLink_->frames;
+            auto started = std::chrono::steady_clock::now();
+            auto& cache = aiLink_->neutralTiles;
+            std::string key = labels[i] + std::to_string(int(size));
+            if (full && cache.count(key)) {
+                img = cache.at(key);
+                ++cached;
+            } else {
+                if (!aiRenderView(views[i], int(size), int(size), img, err, neutral ? &clay : nullptr))
+                    return fail("Cannot render: " + err);
+                if (full && checkMemory(16 * 1024 * 1024).enough) {
+                    if (cache.size() >= 7) cache.erase(cache.begin());
+                    cache.emplace(key, img);
+                }
+            }
+            renderUs +=
+                std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started)
+                    .count();
+            if (sheet) {
+                for (int y = 0; y < img.height; ++y)
+                    std::memcpy(grid.rgba.data() + 4 * (grid.width * y + i * img.width),
+                                img.rgba.data() + 4 * img.width * y, 4 * img.width);
+            } else if (!image(img))
+                return fail("Cannot encode PNG");
+            const auto id = film::newId();
+            auto& frames = aiLink_->frames;
 
-            frames.emplace(id,AiLinkState::Frame{views[i],int(size),aiLink_->review.token(),neutral});
-            Json entry=Json::object();
-            entry.set("frame_id",id);entry.set("view",labels[i]);entry.set("size",size);
-            entry.set("x",sheet?int(i*size):0);
-            Json matrix=Json::array();auto vp=views[i].projection()*views[i].view();
-            for(int col=0;col<4;col++)for(int row=0;row<4;row++)matrix.push(vp[col][row]);
-            entry.set("world_to_clip_columns",matrix);
+            frames.emplace(id, AiLinkState::Frame{views[i], int(size), aiLink_->review.token(), neutral});
+            Json entry = Json::object();
+            entry.set("frame_id", id);
+            entry.set("view", labels[i]);
+            entry.set("size", size);
+            entry.set("x", sheet ? int(i * size) : 0);
+            Json matrix = Json::array();
+            auto vp = views[i].projection() * views[i].view();
+            for (int col = 0; col < 4; col++)
+                for (int row = 0; row < 4; row++)
+                    matrix.push(vp[col][row]);
+            entry.set("world_to_clip_columns", matrix);
             manifest.push(entry);
         }
-        if(sheet&&!image(grid))return fail("Cannot encode sheet");
-        if(full)aiLink_->review.record(directions);
-        Json reply=aiLink_->review.status();
-        reply.set("frames",manifest);reply.set("neutral",neutral);
+        if (sheet && !image(grid)) return fail("Cannot encode sheet");
+        if (full) aiLink_->review.record(directions);
+        Json reply = aiLink_->review.status();
+        reply.set("cache_hits", cached);
+        reply.set("render_ms", double(renderUs) / 1000);
+        reply.set("pack_ms",
+                  std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count() -
+                      double(renderUs) / 1000);
+        reply.set("frames", manifest);
+        reply.set("neutral", neutral);
         text(reply.dump());
         aiLink_->reviewedScene=film::sceneKey(doc_);
         return content;
