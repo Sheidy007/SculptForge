@@ -5,6 +5,8 @@ package org.sculptforge.app;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.WindowInsets;
+import android.view.SurfaceView;
+import android.app.KeyguardManager;
 
 import org.libsdl.app.SDLActivity;
 
@@ -32,9 +34,30 @@ public class SculptForgeActivity extends SDLActivity {
         return keyboardHeight;
     }
 
+    private boolean bootstrapSurface;
+
+    @Override
+    public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (Build.VERSION.SDK_INT >= 34 && focused && bootstrapSurface && mSurface != null
+                && !getSystemService(KeyguardManager.class).isKeyguardLocked()) {
+            mSurface.setSurfaceLifecycle(SurfaceView.SURFACE_LIFECYCLE_DEFAULT);
+            bootstrapSurface = false;
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // Some devices hide a cold-started activity before SDL can create EGL.
+        // Retain only this app's attached SurfaceView for the initial context.
+        // No showWhenLocked, display wake or changes to keyguard state.
+        if (Build.VERSION.SDK_INT >= 34 && mSurface != null
+                && getSystemService(KeyguardManager.class).isKeyguardLocked()
+                && getPackageManager().resolveContentProvider(getPackageName() + ".adbbridge", 0) != null) {
+            mSurface.setSurfaceLifecycle(SurfaceView.SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT);
+            bootstrapSurface = true;
+        }
         keyboardHeight = 0;
         if (Build.VERSION.SDK_INT < 30) return; // (older: only Android's own panning keeps the field in view)
         // On the window's root view: SDL takes its surface's insets listener back at every resume.
