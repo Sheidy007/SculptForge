@@ -122,14 +122,12 @@ void App::registerAiActions() {
     sw.enabled = [] { return !ai::aiPolicyLocked(); };
     actions_.add(std::move(sw));
     }
-    if (!actions_.find("prefs.ai_live")) { // live mode (PanelAiLink.cpp): its switch and the kill switch
+    if (!ai::localBridgeAvailable() && !actions_.find("prefs.ai_live")) { // live mode (PanelAiLink.cpp): its switch and the kill switch
         Action live;
         live.id = "prefs.ai_live";
         live.label = "Let AI tools control this window";
         live.palette = "Preferences > AI";
-        live.description = ai::localBridgeAvailable()
-            ? "Local ADB tools can control this window without a pairing code. Turn off to block connections."
-            : "Live mode: an AI tool on this computer (sculptforge-cli --mcp --attach) can ask to sculpt in this "
+        live.description = "Live mode: an AI tool on this computer (sculptforge-cli --mcp --attach) can ask to sculpt in this "
                            "window while you watch. You approve each connection; files outside the project, scripts and "
                            "the network ask first. Nothing listens on the network.";
         live.run = [this] { setAiLiveControl(!aiSettings_.liveControl); };

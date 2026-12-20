@@ -398,6 +398,10 @@ void App::AiLinkStateDeleter::operator()(AiLinkState* s) const {
 // ---------------------------------------------------------------------------
 
 void App::setAiLiveControl(bool on) {
+    if (ai::localBridgeAvailable()) {
+        syncAiLink();
+        return;
+    }
     if (on && !ai::liveControlAllowed()) {
         status_ = tr("Local AI control is disabled by policy or configuration.");
         return;
@@ -412,7 +416,8 @@ void App::setAiLiveControl(bool on) {
 }
 
 void App::syncAiLink() {
-    const bool want = aiSettings_.liveControl && ai::liveControlAllowed(); // (a policy: never listen)
+    const bool local = ai::localBridgeAvailable();
+    const bool want = ai::liveListenerWanted(local, aiSettings_.liveControl, ai::liveControlAllowed(local));
     if (want == bool(aiLink_)) return;
     if (!want) {
         if (aiLink_ && aiLink_->session) consoleEcho("ai_live", {}, {true, "AI tool disconnected"});
@@ -423,15 +428,21 @@ void App::syncAiLink() {
         aiLink_.reset();
         return;
     }
+    static double retryAt = 0;
+    if (local && seconds() < retryAt) return;
     std::unique_ptr<AiLinkState, AiLinkStateDeleter> s(new AiLinkState);
     std::string err;
     const std::string endpoint = link::aiLinkEndpoint(err);
     if (endpoint.empty() || !s->listener.open(endpoint, err)) {
         status_ = std::string(tr("Live mode can't start: ")) + err;
         SDL_Log("Live mode: %s", err.c_str());
-        aiSettings_.liveControl = false;
+        if (local) {
+            retryAt = seconds() + 1.0;
+            redrawIn(1.0);
+        } else aiSettings_.liveControl = false;
         return;
     }
+    retryAt = 0;
     SDL_Log("Live mode: listening on %s", endpoint.c_str());
     AiLinkState* raw = s.get();
     s->thread = std::thread([raw] { raw->run(); });
@@ -490,7 +501,14 @@ bool App::aiPresentationMode() const {
 }
 
 void App::drawAiLinkPrefs() {
-    if (!ai::aiEnabled() && !ai::localBridgeAvailable()) return;
+    if (ai::localBridgeAvailable()) {
+        ImGui::TextWrapped("%s", !ai::liveControlAllowed()
+            ? tr("Local AI control is disabled by policy or configuration.")
+            : aiLink_ ? tr("Local ADB control is available. Editor mode keeps the connection open.")
+                      : tr("Waiting for local ADB control to start."));
+        return;
+    }
+    if (!ai::aiEnabled()) return;
     if (!ai::liveControlAllowed()) { // the studio's policy says never: the switch stays off and nothing listens
         ImGui::BeginDisabled();
         bool off = false;
@@ -503,10 +521,7 @@ void App::drawAiLinkPrefs() {
     if (ImGui::Checkbox(tr("Let AI tools control this window##prefs.ai_live"), &on)) setAiLiveControl(on);
     ui::HelpAction(*this, "prefs.ai_live");
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-    if (ai::localBridgeAvailable())
-        ImGui::TextWrapped("%s", tr("This Android build allows local ADB tools to control this window without a pairing code. "
-                                    "Turn this off to disconnect and block new connections. The choice is saved."));
-    else ImGui::TextWrapped("%s", tr("An AI tool on this computer can ask to work in this window while you watch. You approve "
+    ImGui::TextWrapped("%s", tr("An AI tool on this computer can ask to work in this window while you watch. You approve "
                                 "it with a 6-digit code. Every step lands in Undo. Files outside the project, scripts and "
                                 "the network ask you first. What it sees goes to that tool's AI service. Nothing listens "
                                 "on the network. To set up your tool: Help > Connect an AI tool."));

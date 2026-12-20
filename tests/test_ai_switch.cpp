@@ -79,6 +79,12 @@ TEST(ai_switch_local_bridge_default) {
     std::string err;
     CHECK(settings.save(path, err));
     CHECK(!AiSettings::load(path, true).liveControl);
+    const bool oldOff = AiSettings::load(path, true).liveControl;
+    CHECK(liveListenerWanted(true, oldOff, true));
+    CHECK(!liveListenerWanted(false, oldOff, true));
+    CHECK(!liveListenerWanted(true, oldOff, false));
+    CHECK(!liveListenerWanted(true, true, false));
+    CHECK(liveListenerWanted(false, true, true));
     settings.liveControl = true;
     CHECK(settings.save(path, err));
     CHECK(AiSettings::load(path, true).liveControl);

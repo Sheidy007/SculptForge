@@ -20,7 +20,7 @@ This is the independently built GPL local edition, with the upstream member sign
 
 ## Phone MCP transport
 
-Open SculptForge and leave its window open. The ADB build enables local AI Live on first launch and when an older settings file lacks the liveControl key. Any saved off setting remains off across restarts and upgrades. To revoke or restore access use Preferences > AI > Let AI tools control this window. The following commands run **inside** the authorized Android shell; they do not require a computer or switching apps.
+The explicit Android ADB build starts a local listener regardless of legacy liveControl settings. Editor and AI view switch layouts without disabling access. Use Android ADB authorization or stop the MCP agent to manage access from that client. The following commands run **inside** the authorized Android shell; they do not require a computer or switching apps.
 
 ```sh
 URI=content://org.sculptforge.app.adbbridge
@@ -58,7 +58,7 @@ The PNG can be returned by the phone MCP's file reader (for example adb_pull if 
 - Send one request, wait for its response, and check `result.isError` and request id before the next edit. `queued` is not an execution result.
 - `/reply` returns a complete JSON line, up to 64 MiB. `/image` extracts the first PNG from a reply up to 12 MiB. Each complete-line read has a 65-second deadline; a partial or timed-out line closes the socket. For long jobs, use `content call --method poll` on the same URI instead: it returns `waiting` or a base64 chunk of at most 6144 bytes; concatenate decoded bytes until a newline. Do not mix chunk polling with a complete-line read midway through a reply.
 - The bridge accepts up to 64 KiB per request and one queued write. The phone MCP may have a smaller shell command argument limit. Split long sculpt strokes into intentional separate requests or use a staged input file; don't automatically repeat a mutation after a timeout.
-- `content call --uri "$URI" --method close` closes the transport. Use the app's Disconnect control or disable AI Live to revoke pairing and any session grants. Disconnect ends the current session. Turning off AI Live also blocks new sessions.
+- `content call --uri "$URI" --method close` closes the transport. The listener remains available to authorized local clients.
 - `scripts/sf-adb-live.sh` is a convenience wrapper for these commands. It runs on Android under shell, not as the app or root.
 
 ## Reference-guided native sculpting
@@ -98,7 +98,7 @@ Blender-style iteration works by calling geometry operations, reading measuremen
 
 ## Local presentation mode
 
-Explicit ADB-bridge builds also compile the local-only live-control switch independently of HTTP. Online AI features remain unavailable; policy restrictions, SF_AI=off and --no-ai remain effective. Enable Preferences > AI > Let AI tools control this window, approve pairing, then the app presents the model without editor chrome, reference overlays, floor grid, mask tint, wireframe, group colors or split panes. The original settings and reference images are not edited. The footer provides Editor (keeps the listener and session active) and the actual tool activity, waiting, or failure status. Each accepted operation is queued for a frame before execution and its result is displayed before the next queued operation. Long synchronous native operations may still block frame rendering; this is not a video recorder or a promise of continuous progress. Confirmation dialogs remain available.
+Explicit ADB-bridge builds also compile the local-only listener independently of HTTP. Online AI features remain unavailable; policy restrictions, SF_AI=off and --no-ai remain effective. When an authorized local client connects, the app presents the model without editor chrome, reference overlays, floor grid, mask tint, wireframe, group colors or split panes. The original settings and reference images are not edited. The footer provides Editor (keeps the listener and session active) and the actual tool activity, waiting, or failure status. Each accepted operation is queued for a frame before execution and its result is displayed before the next queued operation. Long synchronous native operations may still block frame rendering; this is not a video recorder or a promise of continuous progress. Confirmation dialogs remain available.
 
 ## Local sculpting loop
 

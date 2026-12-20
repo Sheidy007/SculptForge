@@ -30,6 +30,9 @@ bool aiAvailable();
 // Explicit ADB bridge builds have a separate local-only live-control switch.
 // No network AI features are enabled by this capability.
 bool localBridgeAvailable();
+inline bool liveListenerWanted(bool localBridge, bool savedChoice, bool allowed) {
+    return allowed && (localBridge || savedChoice);
+}
 bool liveControlAllowed(bool localBridge = localBridgeAvailable());
 inline constexpr const char* kAiUnavailable = "AI features aren't available in this version of SculptForge yet";
 // True when the environment, --no-ai, studio mode or a studio's policy decides, so the saved choice can't change it.

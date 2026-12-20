@@ -101,6 +101,11 @@ void App::drawConnectAi() {
         ImGui::End();
         return;
     }
+    if (ai::localBridgeAvailable()) {
+        drawAiLinkPrefs();
+        ImGui::End();
+        return;
+    }
     const connect::Os os = thisOs();
     connect::Launch launch = thisInstall();
     const bool live = policy::mcpLiveAllowed(); // (a studio's policy may say never: then the tool gets its own scene)
