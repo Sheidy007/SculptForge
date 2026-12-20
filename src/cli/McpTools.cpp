@@ -775,18 +775,22 @@ Json mcpLiveTools() {
                              "wire, coverage, base_color, roughness, metallic, normal, height, ao, emissive, opacity")},
          {"size", schemaProp("number", "128..768 preview, default 512")}}));
     tools.push(liveTool("sculpt_sections", "Five horizontal sections of the active mesh in local space.", {}));
-    tools.push(liveTool("frame_pick",
-                        "Intersect a named review frame with visible mesh Parts. Return occlusion, world hit and a "
-                        "brush footprint PNG. No edits.",
-                        {{"frame_id", schemaProp("string", "From viewport_multiview")},
-                         {"u", schemaProp("number", "0..1 from left")},
-                         {"v", schemaProp("number", "0..1 from top")},
-                         {"radius", schemaProp("number", "World radius")},
-                         {"mirror", schemaProp("boolean", "Preview across world X=0")}}));
+    tools.push(liveTool(
+        "frame_pick",
+        "Intersect a named review frame with visible mesh Parts. Return occlusion, world hit and a "
+        "brush footprint PNG. No edits.",
+        {{"frame_id", schemaProp("string", "From viewport_multiview")},
+         {"u", schemaProp("number", "0..1 from left")},
+         {"v", schemaProp("number", "0..1 from top")},
+         {"radius", schemaProp("number", "World radius")},
+         {"preview", schemaProp("boolean", "False for coordinates and local span/curvature hints without PNG")},
+         {"mirror", schemaProp("boolean", "Preview across world X=0")}}));
     tools.push(liveTool(
         "sculpt_stage", "Project memory for any asset. Define your own workflow before advancing.",
         {{"profile",
-          schemaProp("string", "Any asset type. Default general. Only lion enables lion-specific visibility rules.")},
+          schemaProp(
+              "string",
+              "photo enables ten strict stages. Default general. Only lion enables lion-specific visibility rules.")},
          {"stages",
           schemaProp("string",
                      "1..64 workflow labels separated by |. Example: dimensions|panels|joinery|materials|delivery.")},
@@ -810,7 +814,7 @@ Json mcpLiveTools() {
          {"framing", schemaProp("string", "start stores scale and center, reuse matches them.")},
          {"views", schemaProp("string", "Space-separated front right left back top bottom three_quarter left30 right30 "
                                         "left45 right45 left60 right60. Default front right three_quarter.")},
-         {"size", schemaProp("number", "Pixels per side, 256..512, default 384.")}}));
+         {"size", schemaProp("number", "Pixels per side, 256..1536, one view above 512, default 384.")}}));
     tools.push(liveTool("surface_pick",
                         "Read active surface at calibrated reference samples. Ordered world positions, geometric normals and triangle indices, null on miss. No edits.",
                         {{"index", schemaProp("number", "Scene reference index, default 0.")},
@@ -822,16 +826,25 @@ Json mcpLiveTools() {
                          {"elevation", schemaProp("number", "Degrees above the model (default 10).")},
                          {"size", schemaProp("number", "Each view's side in pixels (192-512, default 320).")}}));
     tools.push(viewCloseupTool()); // (one schema with the headless server: cli/McpTools.h)
-    tools.push(liveTool("stroke_sequence",
-        "Authorized local live mode only: run 1..16 native strokes on the active Part, one visible edit per frame, stop on error and return a final viewport PNG. No arbitrary commands. Each stroke is individually undoable.",
-        {{"group_undo",schemaProp("boolean","Combine this sequence into one undo group.")},
-         {"strokes", schemaProp("string", "JSON array of native stroke argument objects, each with points, brush and radius.")}}));
-    tools.push(liveTool("reference_compare",
-        "Compare visible mesh Parts (or the active Part with all=false) with a calibrated transparent scene reference. Returns a three-panel PNG "
-        "(reference, clay geometry, silhouette errors) and IoU. Use the same fixed plane for successive edits. "
-        "IoU measures outline only; inspect anatomical features visually too.",
-        {{"index", schemaProp("number", "Scene reference index (default 0).")},
-         {"all", schemaProp("boolean", "Compare all visible mesh Parts (default true); excludes procedural instances and splats.")},
+    tools.push(liveTool(
+        "stroke_sequence",
+        "Authorized local live mode only: run 1..100 native strokes on the active Part, one visible edit per frame, "
+        "stop on error and return a final viewport PNG. No arbitrary commands. Each stroke is individually undoable.",
+        {{"group_undo", schemaProp("boolean", "Combine this sequence into one undo group.")},
+         {"strokes",
+          schemaProp("string", "JSON array of native stroke argument objects, each with points, brush and radius.")}}));
+    tools.push(liveTool(
+        "reference_compare", "Visual board: calibrated photo, clay, overlay. No scores by default or in strict mode.",
+        {{"visual",
+          schemaProp("boolean", "Default true. False enables legacy silhouette metrics outside strict mode.")},
+         {"zoom", schemaProp("number", "Crop scale 1..16")},
+         {"u", schemaProp("number", "Crop center 0..1 from left")},
+         {"v", schemaProp("number", "Crop center 0..1 from top")},
+         {"opacity", schemaProp("number", "Overlay weight 0..1")},
+         {"index", schemaProp("number", "Scene reference index (default 0).")},
+         {"all",
+          schemaProp("boolean",
+                     "Compare all visible mesh Parts (default true); excludes procedural instances and splats.")},
          {"size", schemaProp("number", "Long side of each panel 128..768 (default 384).")}}));
     tools.push(liveTool("stroke_reference",
         "Apply a real sculpt brush in the fixed coordinates of a calibrated scene reference. No UI clicks and "

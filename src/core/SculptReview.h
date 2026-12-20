@@ -33,7 +33,8 @@ struct State {
     }
     std::string token() const { return session + "-" + std::to_string(revision); }
     static std::string fingerprint(const Document& d) {
-        auto key = film::sceneKey(d) + "|" + std::to_string(d.activePartInfo().id) + "|" +
+        auto key = film::sceneKey(d) + "|" + d.projectSettings["surfacePins"].dump() + "|" +
+                   d.projectSettings["sculptBrief"].dump() + "|" + std::to_string(d.activePartInfo().id) + "|" +
                    std::to_string(d.activeLayer) + "|" + std::to_string(d.mesh.activePaintLayer) + "|" +
                    calibration(d) + "|" + d.projectSettings["sculptPlan"].dump() + "|" +
                    d.projectSettings["sculptCards"].dump() + "|" + d.projectSettings["boneClip"].dump() + "|" +

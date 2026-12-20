@@ -13,8 +13,9 @@
 #include "cli/McpTools.h"
 #include "core/Commands.h"
 #include "core/Json.h"
-#include "core/ProjectFilm.h"
 #include "core/Project.h"
+#include "core/ProjectFilm.h"
+#include "core/SculptWorkspace.h"
 #include "link/AiLink.h"
 #include "link/AiLinkSession.h"
 
@@ -1089,4 +1090,52 @@ TEST(asset_separation) {
     CHECK(d.partCount() == 6 && d.mesh.hasUvs() && d.mesh.texture && skinFits(d.mesh) && skinFits(d.partMesh(4)));
     CHECK(undoOnce(d) && d.partCount() == 4 && d.parts[3].visible);
     CHECK(redoOnce(d) && d.partCount() == 6);
+}
+
+TEST(sculpt_review_forms_workspace) {
+    CommandRegistry reg;
+    Document d;
+    CHECK(reg.execute(d, "new_sphere", {}).ok);
+    CHECK(reg.execute(d, "sculpt_brief", {{"task", std::string("study")}}).ok);
+    CHECK(reg.execute(d, "sculpt_brief", {{"next", std::string("inspect")}}).ok);
+    auto i = d.mesh.triangles[0].x;
+    auto p = d.mesh.positions[i];
+    std::string xyz = std::to_string(p.x) + "," + std::to_string(p.y) + "," + std::to_string(p.z);
+    CHECK(workspace::pin(d, {{"triangle", 0.}, {"center", xyz}, {"label", std::string("A")}}).ok);
+    CHECK(reg.execute(d, "sculpt_handles", {{"moves", std::string("A,0.01,0,0,0.3,0.25")}}).ok);
+    CHECK(d.mesh.positions[i].x > p.x);
+    CHECK(workspace::pins(d)["A"].has("local"));
+    std::string err;
+    auto path = (std::filesystem::temp_directory_path() / "sf-test-pins-brief.sfproj").string();
+    CHECK(saveProject(path, d, err));
+    Document restored;
+    CHECK(loadProject(path, restored, err));
+    std::filesystem::remove(path);
+    CHECK(restored.projectSettings["sculptBrief"]["task"].asString() == "study");
+    CHECK(workspace::pins(restored)["A"].has("local"));
+    restored.mesh.triangles.pop_back();
+    CHECK(workspace::pins(restored)["A"]["stale"].asBool());
+    CHECK(reg.execute(d, "surface_pattern", {{"pattern", std::string("rock")}, {"scale", .3}, {"amount", .01}}).ok);
+    auto img = std::make_shared<Image>();
+    img->width = img->height = 32;
+    img->rgba.assign(32 * 32 * 4, 255);
+    for (int y = 0; y < 32; y++)
+        for (int x = 0; x < 32; x++)
+            if (x < 3 || y < 3 || x > 28 || y > 28) img->rgba[(y * 32 + x) * 4 + 3] = 0;
+    ReferenceImage r;
+    r.mode = ReferenceMode::Scene;
+    r.image = img;
+    r.sceneHeight = 3;
+    d.references.push_back(r);
+    r.plane = ReferencePlane::Side;
+    d.references.push_back(r);
+    CHECK(!reg.execute(d, "reference_hull", {{"indices", std::string("0 0")}}).ok);
+    CHECK(reg.execute(d, "reference_hull", {{"indices", std::string("0 1")}, {"resolution", 24.}}).ok);
+    CHECK(d.partCount() == 2);
+    CHECK(reg.execute(d, "uv_auto", {{"resolution", 512.}}).ok);
+    d.mesh.mask.assign(d.mesh.vertexCount(), 1.f);
+    CHECK(!reg.execute(d, "texture_views", {{"indices", std::string("0 1")}}).ok);
+    d.mesh.mask.clear();
+    CHECK(reg.execute(d, "texture_views", {{"indices", std::string("0 1")}}).ok);
+    CHECK(d.mesh.texture != nullptr);
 }

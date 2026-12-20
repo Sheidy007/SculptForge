@@ -4,12 +4,13 @@
 // Commands for texture painting (core/Texture.h) and automatic UVs (core/AutoUv.h), plus the texture side
 // of the paint_layer_* commands.
 #include "core/AutoUv.h"
-#include "core/VertexPaint.h"
-#include "core/Texture.h"
-#include "core/TextureTransfer.h"
-#include "core/TextureProjection.h"
 #include "core/Reference.h"
+#include "core/SculptWorkspace.h"
+#include "core/Texture.h"
+#include "core/TextureProjection.h"
+#include "core/TextureTransfer.h"
 #include "core/Undo.h"
+#include "core/VertexPaint.h"
 
 #include <algorithm>
 #include <cctype>
@@ -119,6 +120,89 @@ CommandResult projectTexture(Document& doc, const Args& a) {
         !std::isfinite(feather) || feather < 0.0 || feather > 1.0)
         return {false, "margin 0..0.5, opacity >0..1, feather 0..1 required"};
 
+    auto commit = [&](std::vector<uint8_t>&& pixels, size_t painted, const std::string& source) -> CommandResult {
+        if (!painted) return {false, "No visible unmasked texels received colour; check view, UVs and image alpha"};
+
+        const auto originalTexture = m.texture;
+        const bool originalTarget = m.paintToTexture;
+        const bool originalDirty = m.facesDirty;
+        try {
+            UndoRecord undo = captureTexture(m, "Project Reference Texture");
+            if (!existing) m.texture = makeTexture(w, h);
+            PaintTexture& tex = *m.texture;
+            const int layer = addTextureLayer(tex, argString(a, "layer", "Projection " + source));
+            tex.layers[size_t(layer)].rgba = std::move(pixels);
+            compositeTextureAll(tex);
+            m.paintToTexture = true;
+            m.facesDirty = true;
+            finishTextureUndo(undo, m);
+            doc.undo.push(std::move(undo));
+        } catch (...) {
+            // CommandRegistry catches allocation/IO failures. Keep the pre-edit
+            // texture if the commit was not finished.
+            m.texture = originalTexture;
+            m.paintToTexture = originalTarget;
+            m.facesDirty = originalDirty;
+            throw;
+        }
+        return {true, "Projected " + std::to_string(painted) + " UV texels from " + source + " into a new layer"};
+    };
+    if (a.contains("indices")) {
+        std::vector<workspace::Plane> refs;
+        if (!workspace::planes(doc, a, refs, false) || refs.size() > 3 || !doc.activePartInfo().visible)
+            return {false, "Select a visible Part and 1..3 calibrated scene images"};
+        const glm::mat4 world = doc.activePartInfo().transform;
+        const glm::mat3 inv = glm::inverse(glm::mat3(world));
+        const float distance = 2 * glm::length(m.bounds().extent());
+        if (!(distance > 0 && std::isfinite(distance) && std::isfinite(glm::determinant(inv))))
+            return {false, "Invalid Part transform or extent"};
+        std::vector<glm::vec3> eyes;
+        for (auto& ref : refs)
+            eyes.push_back(glm::normalize(inv * ref.n));
+        doc.syncBvh();
+        PaintTexture coverage;
+        coverage.width = w;
+        coverage.height = h;
+        std::vector<uint8_t> pixels(size_t(w) * h * 4);
+        size_t painted = 0;
+        bakeTexels(m, coverage, [&](uint32_t tri, float a0, float a1, float a2, int x, int y) {
+            if (m.triangleHidden(tri)) return;
+            auto t = m.triangles[tri];
+            float strength =
+                float(opacity) * std::clamp(1 - a0 * m.maskAt(t.x) - a1 * m.maskAt(t.y) - a2 * m.maskAt(t.z), 0.f, 1.f);
+            if (strength <= 0) return;
+            auto p0 = m.positions[t.x], p1 = m.positions[t.y], p2 = m.positions[t.z];
+            auto local = a0 * p0 + a1 * p1 + a2 * p2;
+            auto p = glm::vec3(world * glm::vec4(local, 1));
+            auto normal = glm::normalize(glm::transpose(inv) * glm::cross(p1 - p0, p2 - p0));
+            glm::vec3 rgb(0);
+            float total = 0, alpha = 0;
+            for (size_t i = 0; i < refs.size(); ++i) {
+                auto& ref = refs[i];
+                float facing = glm::dot(normal, ref.n);
+                if (!(facing > .001f)) continue;
+                auto uv = ref.uv(p);
+                if (!(uv.x >= 0 && uv.x <= 1 && uv.y >= 0 && uv.y <= 1)) continue;
+                auto color = projectionSample(*ref.r->image, uv.x, uv.y);
+                if (!color.w) continue;
+                RayHit hit;
+                if (!doc.bvh.raycast(m, local + eyes[i] * distance, -eyes[i], hit) ||
+                    std::abs(hit.t - distance) > distance * 1e-5f)
+                    continue;
+                float weight = facing * facing * color.w;
+                rgb += weight * glm::vec3(color);
+                total += weight;
+                alpha = std::max(alpha, color.w * std::min(1.f, facing * 5));
+            }
+            if (total <= 0 || alpha * strength < .5f) return;
+            auto dst = pixels.data() + 4 * (size_t(y) * w + x);
+            for (int k = 0; k < 3; k++)
+                dst[k] = uint8_t(std::lround(std::clamp(rgb[k] / total, 0.f, 255.f)));
+            dst[3] = uint8_t(std::lround(alpha * strength));
+            ++painted;
+        });
+        return commit(std::move(pixels), painted, "Scene views");
+    }
     // Bound both the compressed input and the decoded pixels before allocating.
     const std::string filename = argString(a, "path");
     if (!isLocalReferencePath(filename)) return {false, "Projection image must be a local file"};
@@ -183,31 +267,7 @@ CommandResult projectTexture(Document& doc, const Args& a) {
         dst[3] = uint8_t(alpha);
         ++painted;
     });
-    if (!painted) return {false, "No visible unmasked texels received colour; check view, UVs and image alpha"};
-
-    const auto originalTexture = m.texture;
-    const bool originalTarget = m.paintToTexture;
-    const bool originalDirty = m.facesDirty;
-    try {
-        UndoRecord undo = captureTexture(m, "Project Reference Texture");
-        if (!existing) m.texture = makeTexture(w, h);
-        PaintTexture& tex = *m.texture;
-        const int layer = addTextureLayer(tex, argString(a, "layer", "Projection " + view));
-        tex.layers[size_t(layer)].rgba = std::move(pixels);
-        compositeTextureAll(tex);
-        m.paintToTexture = true;
-        m.facesDirty = true;
-        finishTextureUndo(undo, m);
-        doc.undo.push(std::move(undo));
-    } catch (...) {
-        // CommandRegistry catches allocation/IO failures. Keep the pre-edit
-        // texture if the commit was not finished.
-        m.texture = originalTexture;
-        m.paintToTexture = originalTarget;
-        m.facesDirty = originalDirty;
-        throw;
-    }
-    return {true, "Projected " + std::to_string(painted) + " UV texels from " + view + " into a new layer"};
+    return commit(std::move(pixels), painted, view);
 }
 
 
@@ -487,6 +547,13 @@ void registerTextureCommands(CommandRegistry& reg) {
                  return {true, "Texture copied into the vertex paint of " + std::to_string(m.vertexCount()) + " vertices"};
              }});
 
+    reg.add({"texture_views",
+             "Bake calibrated scene images to a new UV layer with masks, self-occlusion and view-angle blending.",
+             {{"indices", T::String, "Space-separated reference indices (1..3)", true},
+              {"size", T::String, "New texture size, 1024 or 2048 on Android", false},
+              {"layer", T::String, "Layer name", false},
+              {"opacity", T::Number, "Opacity >0..1", false}},
+             projectTexture});
     reg.add({"texture_project",
              "Orthographically project an image onto the visible surfaces of the active Part and bake Base Color "
              "into a new editable UV texture layer. Respects alpha, sculpt mask, backfaces and self-occlusion. "

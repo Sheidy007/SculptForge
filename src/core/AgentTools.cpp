@@ -7,6 +7,7 @@
 #include "core/MeshCheck.h"
 #include "core/Multires.h"
 #include "core/SculptForms.h"
+#include "core/SculptWorkspace.h"
 #include "core/Skeleton.h"
 #include "core/Texture.h"
 #include <algorithm>
@@ -51,6 +52,7 @@ std::string partLine(const Document& doc, int i) {
 
 void registerAgentTools(CommandRegistry& reg) {
     forms::install(reg);
+    workspace::install(reg);
     using T = ParamSpec::Type;
     CommandRegistry* registry = &reg; // (the registry outlives its commands)
 
@@ -246,6 +248,10 @@ void registerAgentTools(CommandRegistry& reg) {
                  result.set("undo_steps", double(doc.undo.undoCount()));
                  result.set("dirty", doc.dirty());
                  result.set("plan",doc.projectSettings["sculptPlan"]);
+                 result.set("brief", doc.projectSettings["sculptBrief"]);
+                 result.set("pins", workspace::pins(doc));
+                 result.set("active_bytes", double(doc.mesh.memoryBytes()));
+                 result.set("available_mb", double(availableMemoryBytesCached() >> 20));
                  result.set("part_count", doc.partCount());
                  const int end = std::min(doc.partCount(), int(start) + 32);
                  for (int i = int(start); i < end; ++i) {

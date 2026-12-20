@@ -167,6 +167,7 @@ struct App::AiLinkState {
     std::optional<Camera> neutralCamera;
     uint64_t rejectedStep = 0;
     std::string pickId, pickPoint, pickNormal;
+    double pickTriangle = -1;
     std::map<std::string, Image> neutralTiles;
     void note(Document& d, const Json& id, const std::string& tool, bool ok, int64_t ms, int strokes = 0) {
         if (!d.projectSettings["sculptPlan"].isObject()) return;
@@ -751,25 +752,37 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
         s.send(link::AiLinkSession::resultReply(call.id, false, why, s.result(doc_, false, elapsedMs())));
     };
     bool strict = doc_.projectSettings["sculptPlan"]["strict"].asBool();
-    const bool read = call.name == "sculpt_context" || call.name == "viewport_multiview" || call.name == "frame_pick" ||
-                      call.name == "surface_pick" || call.name == "sculpt_sections" || call.name == "mesh_check" ||
-                      call.name == "asset_check" || call.name == "uv_sheet" || call.name == "uv_info" ||
-                      call.name == "skeleton_info" || call.name == "scene_overview" || call.name == "sculpt_checkpoint";
+    const bool read = call.name == "reference_compare" || call.name == "sculpt_context" ||
+                      call.name == "viewport_multiview" || call.name == "frame_pick" || call.name == "surface_pick" ||
+                      call.name == "sculpt_sections" || call.name == "mesh_check" || call.name == "asset_check" ||
+                      call.name == "uv_sheet" || call.name == "uv_info" || call.name == "skeleton_info" ||
+                      call.name == "scene_overview" || call.name == "sculpt_checkpoint";
     if ((!call.expectedVersion.empty() && call.expectedVersion != s.review.token()) ||
         (strict && !read && call.name != "project_timelapse" && call.expectedVersion.empty())) {
         deny("stale_version: refresh sculpt_status and review before editing");
         return;
     }
-    if ((call.name == "part_detach" || call.name == "part_bisect" || call.name == "part_join_copy" ||
-         call.name == "mane_guide" || call.name == "sculpt_landmark" || call.name == "sculpt_merge_copy" ||
-         call.name == "sculpt_move" || call.name == "sculpt_lid") &&
+    if ((call.name == "sculpt_handles" || call.name == "sculpt_pin" || call.name == "surface_pattern" ||
+         call.name == "surface_fit" || call.name == "texture_views" || call.name == "part_detach" ||
+         call.name == "part_bisect" || call.name == "part_join_copy" || call.name == "mane_guide" ||
+         call.name == "sculpt_landmark" || call.name == "sculpt_merge_copy" || call.name == "sculpt_move" ||
+         call.name == "sculpt_lid") &&
         (call.expectedVersion.empty() || !call.expectedPartId)) {
         deny("Supply expected_version and expected_part_id from sculpt_status");
         return;
     }
-    if (strict && call.name == "reference_compare") {
-        deny("Strict mode requires visual assessment");
-        return;
+    if (strict && doc_.projectSettings["sculptPlan"]["profile"].asString() == "photo") {
+        int stage = int(doc_.projectSettings["sculptPlan"]["stage"].asNumber());
+        const auto& tool = call.name;
+        if ((stage < 5 && (tool == "sculpt_merge_copy" || tool == "part_join_copy" || tool == "make_boolean_mesh")) ||
+            (stage < 6 && (tool == "subdivide" || tool == "qremesh" || tool == "remesh")) ||
+            (stage < 7 && (tool == "detail_pass" || tool == "surface_pattern" || tool == "vdm_stamp")) ||
+            (stage < 8 && ((tool.starts_with("texture_") && tool != "texture_reference_image") ||
+                           tool == "paint_fill" || tool == "paint_material")) ||
+            (stage < 10 && tool.starts_with("export_"))) {
+            deny("Premature operation for photo workflow. Inspect the current stage and resolve discrepancies first.");
+            return;
+        }
     }
     if (!read && s.session->authorizedLocal()) {
         size_t need = commandMemoryNeed(doc_.mesh, call.name, call.args);
@@ -808,8 +821,10 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
         Json list;
         std::string err;
         const Command* cmd = commands_.find("stroke");
-        if (!cmd || !Json::parseStrict(argString(call.args, "strokes"), list, err) || !list.isArray() || list.size() < 1 || list.size() > 16) {
-            reject("Expected 1..16 native stroke argument objects"); return;
+        if (!cmd || !Json::parseStrict(argString(call.args, "strokes"), list, err) || !list.isArray() ||
+            list.size() < 1 || list.size() > 100) {
+            reject("Expected 1..100 native stroke argument objects");
+            return;
         }
         AiLinkState::Sequence seq;
         seq.id = call.id;
@@ -855,6 +870,14 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
     const size_t before = doc_.undo.undoCount();
     const uint64_t revision = doc_.undo.revision();
     Args effective = call.args;
+    if (call.name == "sculpt_pin" && !argBool(effective, "remove", false)) {
+        if (s.pickId.empty() || argString(effective, "pick_id") != s.pickId) {
+            deny("Pick the active surface first");
+            return;
+        }
+        effective["center"] = s.pickPoint;
+        effective["triangle"] = s.pickTriangle;
+    }
     if (call.name == "sculpt_move" && (strict || effective.contains("pick_id"))) {
         if (s.pickId.empty() || argString(effective, "pick_id") != s.pickId) {
             deny("Use frame_pick on a visible active surface first");
@@ -891,7 +914,17 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
                                                       : "sculpt_review, frame_pick, sculpt_help");
             context.set("history", doc_.projectSettings["sculptHistory"]);
             const auto& log = doc_.projectSettings["sculptLog"];
-            if (log.size()) context.set("last_operation", log[log.size() - 1]);
+            if (log.size()) {
+                context.set("last_operation", log[log.size() - 1]);
+                Json recent = Json::array();
+                for (size_t i = log.size() > 6 ? log.size() - 6 : 0; i < log.size(); ++i) {
+                    Json item = Json::object();
+                    for (auto field : {"tool", "ok", "part_id", "strokes", "ms"})
+                        item.set(field, log[i][field]);
+                    recent.push(item);
+                }
+                context.set("recent", recent);
+            }
             status_ = context.dump();
         }
     }
@@ -1153,12 +1186,20 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
                     if (distance < 0 || distance >= nearest) continue;
                     nearest = distance;
                     hit = h;
-                    hit.normal = glm::normalize(glm::mat3(part.world) * h.normal);
+                    hit.normal = glm::normalize(glm::transpose(glm::mat3(part.inverse)) * h.normal);
                 }
                 return std::isfinite(nearest);
             };
             const Image& target = *ref.image;
-            if (!target.hasTransparency()) return fail("Silhouette comparison needs a transparent-background reference");
+            const bool visual = doc_.projectSettings["sculptPlan"]["strict"].asBool() || argBool(args, "visual", true);
+            if (!visual && !target.hasTransparency()) return fail("Use visual=true with opaque images");
+            const double zoom = argNumber(args, "zoom", 1), cx = argNumber(args, "u", .5),
+                         cy = argNumber(args, "v", .5);
+            const double mix = argNumber(args, "opacity", .5);
+            if (!(zoom >= 1 && zoom <= 16 && cx >= 0 && cx <= 1 && cy >= 0 && cy <= 1 && mix >= 0 && mix <= 1))
+                return fail("Use zoom 1..16 and normalized u, v, opacity");
+            const double span = 1 / zoom;
+            const double x0 = std::clamp(cx - span * .5, 0., 1. - span), y0 = std::clamp(cy - span * .5, 0., 1. - span);
             const double requested = argNumber(args, "size", 384);
             if (!std::isfinite(requested) || requested < 128 || requested > 768)
                 return fail("size must be 128..768");
@@ -1172,27 +1213,53 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
             size_t intersection = 0, missing = 0, extra = 0, targetCount = 0;
             const glm::vec3 light = glm::normalize((all ? normal : -direction) + glm::vec3(0.3f, 0.6f, 0.2f));
             for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
-                const float u = (float(x) + 0.5f) / float(w), v = (float(y) + 0.5f) / float(h);
-                const int ix = std::clamp(int(u * target.width), 0, target.width - 1);
-                const int iy = std::clamp(int(v * target.height), 0, target.height - 1);
-                const uint8_t* src = &target.rgba[(size_t(iy) * size_t(target.width) + size_t(ix)) * 4];
-                const bool expected = src[3] >= 128;
-                RayHit hit;
-                const bool actual = compareRay(u, v, hit);
-                targetCount += expected;
-                intersection += expected && actual;
-                missing += expected && !actual;
-                extra += actual && !expected;
+                    const float u = float(x0 + span * (x + .5) / w), v = float(y0 + span * (y + .5) / h);
+                    const int ix = std::clamp(int(u * target.width), 0, target.width - 1);
+                    const int iy = std::clamp(int(v * target.height), 0, target.height - 1);
+                    const uint8_t* src = &target.rgba[(size_t(iy) * size_t(target.width) + size_t(ix)) * 4];
+                    const bool expected = src[3] >= 128;
+                    RayHit hit;
+                    const bool actual = compareRay(u, v, hit);
+                    if (!visual) {
+                        targetCount += expected;
+                        intersection += expected && actual;
+                        missing += expected && !actual;
+                        extra += actual && !expected;
+                    }
                 uint8_t* left = &out.rgba[(size_t(y) * size_t(out.width) + size_t(x)) * 4];
                 uint8_t* middle = left + size_t(w) * 4;
                 uint8_t* right = middle + size_t(w) * 4;
                 for (int c = 0; c < 3; ++c) left[c] = uint8_t((unsigned(src[c]) * src[3] + 235u * (255u-src[3])) / 255u);
                 const uint8_t gray = actual ? uint8_t(70 + 150 * std::clamp(glm::dot(hit.normal, light), 0.0f, 1.0f)) : 235;
                 middle[0] = middle[1] = middle[2] = gray;
-                if (expected && actual) { right[0]=50; right[1]=160; right[2]=95; }
-                else if (expected) { right[0]=220; right[1]=60; right[2]=60; }
-                else if (actual) { right[0]=60; right[1]=110; right[2]=225; }
-                else right[0]=right[1]=right[2]=235;
+                if (visual) {
+                    for (int c = 0; c < 3; c++)
+                        right[c] = actual ? uint8_t(left[c] * (1 - mix) + gray * mix) : left[c];
+                } else if (expected && actual) {
+                    right[0] = 50;
+                    right[1] = 160;
+                    right[2] = 95;
+                } else if (expected) {
+                    right[0] = 220;
+                    right[1] = 60;
+                    right[2] = 60;
+                } else if (actual) {
+                    right[0] = 60;
+                    right[1] = 110;
+                    right[2] = 225;
+                } else
+                    right[0] = right[1] = right[2] = 235;
+            }
+            if (visual) {
+                if (!image(out)) return fail("Cannot encode comparison");
+                Json report = Json::object();
+                report.set("columns", "reference | clay | overlay");
+                report.set("index", index);
+                report.set("u0", x0);
+                report.set("v0", y0);
+                report.set("span", span);
+                text(report.dump());
+                return content;
             }
             if (!targetCount) return fail("Reference alpha mask is empty");
             const size_t united = intersection + missing + extra;
@@ -1352,6 +1419,39 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
             hit.set("normal", vec(glm::normalize(glm::transpose(glm::mat3(inv)) * h.normal)));
             hit.set("local_position", vec(h.position));
             hit.set("local_normal", vec(h.normal));
+            if (i == doc_.activePart) {
+                const auto& mesh = doc_.mesh;
+                auto t = mesh.triangles[h.triangle];
+                float localSize = glm::length(mesh.bounds().extent());
+                float eps = std::max(localSize * 1e-6f, 1e-8f);
+                float scale = glm::length(glm::mat3(part.transform) * h.normal);
+                float curvature = 0, spacing = 0;
+                for (int k = 0; k < 3; k++) {
+                    auto a = t[k], b = t[(k + 1) % 3];
+                    float dist = glm::length(mesh.positions[a] - mesh.positions[b]);
+                    spacing += dist / 3;
+                    if (mesh.normals.size() == mesh.positions.size() && dist > eps)
+                        curvature += glm::length(mesh.normals[a] - mesh.normals[b]) / (3 * dist);
+                }
+                hit.set("edge_local", spacing);
+                hit.set("curvature_estimate_local", curvature);
+                hit.set("radius_local", std::max(3 * spacing, localSize * .015f));
+                hit.set("world_per_pixel", f.cam.worldPerPixel(p, float(f.size)));
+                RayHit exit;
+                if (doc_.bvh.raycast(mesh, h.position - eps * h.normal, -h.normal, exit) &&
+                    glm::dot(exit.normal, h.normal) < 0) {
+                    float thickness = exit.t + eps;
+                    hit.set("normal_span_local", thickness);
+                    hit.set("normal_span_world", thickness * scale);
+                    hit.set("depth_hint_local", std::min(thickness * .25f, localSize * .03f));
+                }
+            }
+        }
+        if (front != doc_.activePart && front >= 0) {
+            Json visible = Json::object();
+            for (auto k : {"visible_id", "triangle", "position", "normal", "local_position", "local_normal"})
+                visible.set(k, hit[k]);
+            hit = std::move(visible);
         }
         hit.set("target_id", double(activePartInfoId()));
         hit.set("occluded", front >= 0 && front != doc_.activePart);
@@ -1362,13 +1462,14 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
                 st << std::setprecision(9) << v[0].asNumber() << "," << v[1].asNumber() << "," << v[2].asNumber();
                 return st.str();
             };
+            aiLink_->pickTriangle = hit["triangle"].asNumber();
             aiLink_->pickId = film::newId();
             aiLink_->pickPoint = coords(hit["local_position"]);
             aiLink_->pickNormal = coords(hit["local_normal"]);
             hit.set("pick_id", aiLink_->pickId);
         }
         text(hit.dump());
-        if (front < 0) return content;
+        if (front < 0 || !argBool(args, "preview", true)) return content;
         syncScene();
         Image img;
         RenderSettings clay;
@@ -1557,6 +1658,17 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
         if (current > 1 && previous.has("profile") &&
             (profile != previous["profile"].asString() || stages != previous["stages"].asString()))
             return fail("Return to stage 1 before changing the workflow");
+        if (profile == "photo") {
+            const std::string fixed = "references|volumes|proportions|secondary|connections|topology|detail|UV and "
+                                      "materials|motion or skip|delivery";
+            if (!stages.empty() && stages != fixed && previous["profile"].asString() == profile)
+                return fail("Photo stages are fixed");
+            stages = fixed;
+            if (stage > 1 && std::none_of(doc_.references.begin(), doc_.references.end(), [](auto& r) {
+                    return r.image && r.mode == ReferenceMode::Scene && r.sceneHeight > 0 && r.stretch > 0;
+                }))
+                return fail("Load and calibrate a scene reference");
+        }
         if (stages.empty())
             stages = profile == "lion"
                          ? "volumes|proportions|secondary|face|neck|mane|topology|detail|materials"
@@ -1584,7 +1696,7 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
         }
         if (stage>current && (aiLink_->reviewedScene!=film::sceneKey(doc_) || !argBool(args,"verified",false)))
             return fail("Inspect current multiview, then supply verified=true and a visual assessment");
-        const bool strict = previous["strict"].asBool() || argBool(args, "strict", false);
+        const bool strict = profile == "photo" || previous["strict"].asBool() || argBool(args, "strict", false);
         auto& state = aiLink_->review;
         auto worst = argString(args, "worst");
         if (strict && stage > current &&
@@ -1655,7 +1767,7 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
             return content;
         }
         const double size = argNumber(args, "size", 384);
-        if (!(size >= 256 && size <= 512) || std::floor(size) != size) return fail("Expected integer size 256..512");
+        if (!(size >= 256 && size <= 1536) || std::floor(size) != size) return fail("Expected integer size 256..1536");
         std::stringstream input(argString(args, "views", "front right three_quarter"));
         std::string preset, order;
         std::vector<Camera> views;
@@ -1709,6 +1821,9 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
             if (!found) return fail("Unknown preset: " + preset);
         }
         if (views.empty()) return fail("Choose at least one view");
+        if (size > 512 && views.size() != 1) return fail("Choose a single view above 512 px");
+        if (size > 512 && !checkMemory(size_t(size * size * 64)).enough)
+            return fail("Insufficient memory for detailed view");
         if (aiLink_->frames.size() + views.size() > 48) aiLink_->frames.clear();
         auto began = std::chrono::steady_clock::now();
         int64_t renderUs = 0;
@@ -1735,7 +1850,7 @@ Json App::aiLiveTool(const std::string& name, const Args& args, bool& ok) {
             } else {
                 if (!aiRenderView(views[i], int(size), int(size), img, err, neutral ? &clay : nullptr))
                     return fail("Cannot render: " + err);
-                if (full && checkMemory(16 * 1024 * 1024).enough) {
+                if (full && size <= 512 && checkMemory(16 * 1024 * 1024).enough) {
                     if (cache.size() >= 7) cache.erase(cache.begin());
                     cache.emplace(key, img);
                 }
