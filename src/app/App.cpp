@@ -1379,6 +1379,7 @@ int App::run() {
     const char* snapshotEnv = std::getenv("SF_MEASURE_SNAPSHOT");
 #ifdef __ANDROID__
     AndroidOffscreen offscreen;
+    Uint64 lastBackgroundPump = 0;
     if (ai::localBridgeAvailable()) offscreen.remember();
 #endif
     while (running_) {
@@ -1460,19 +1461,20 @@ int App::run() {
             }
         };
         SDL_Event e;
+        bool pumpEvents = true;
 #ifdef __ANDROID__
         // In the background no frame will clear foreground redraw timers.
         // Sleep until the bridge wakes us. Pace long jobs without slowing
         // individual dabs or processing input from another app.
         if (inBackground_ && ai::localBridgeAvailable()) {
             const bool work = aiLinkHasWork() || asyncStroke_ || commandRunning();
-            if (work) {
-                if (SDL_WaitEventTimeout(&e, asyncStroke_ ? 1 : 8)) onEvent(e);
-            } else {
-                std::unique_lock lock(backgroundMutex);
-                backgroundWake.wait_for(lock, std::chrono::milliseconds(150), [] { return wakePending; });
-                wakePending = false;
-            }
+            // SDL 3.4 Android turns a zero-timeout poll into a 100 ms wait
+            // when paused. Service queued packets between lifecycle pumps.
+            std::unique_lock lock(backgroundMutex);
+            backgroundWake.wait_for(lock, std::chrono::milliseconds(work ? (asyncStroke_ ? 1 : 8) : 80),
+                                    [] { return wakePending; });
+            wakePending = false;
+            pumpEvents = SDL_GetTicks() - lastBackgroundPump >= 100;
         } else
 #endif
         if (!continuous && !draw && !(inBackground_ && aiLinkHasWork())) {
@@ -1490,7 +1492,12 @@ int App::run() {
         }
         phases = 0;
         mark();
-        while (SDL_PollEvent(&e)) onEvent(e);
+        if (pumpEvents) {
+            while (SDL_PollEvent(&e)) onEvent(e);
+#ifdef __ANDROID__
+            if (inBackground_) lastBackgroundPump = SDL_GetTicks();
+#endif
+        }
 #ifdef __ANDROID__
         if (ai::localBridgeAvailable()) {
             // With nonblocking pause SDL may detach EGL without forwarding

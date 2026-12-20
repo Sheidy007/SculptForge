@@ -1382,6 +1382,14 @@ bool saveProject(const std::string& path, const Document& doc, std::string& erro
                 for (int j : kept)
                     if (doc.parts[j].id == card["parent_id"].asNumber()) parent = newIndex[j];
                 card.set("parent_index", parent);
+                if (card.has("source_id")) {
+                    int source = -1;
+                    for (int j : kept)
+                        if (i != j && doc.parts[j].id == card["source_id"].asNumber()) source = newIndex[j];
+                    card.set("source_index", source);
+                    // Older readers must not treat an ID from a different session as a real source.
+                    card.set("source_id", 0);
+                }
             }
             cards.push(card);
         }
@@ -1786,6 +1794,12 @@ bool loadProject(const std::string& path, Document& doc, std::string& error) {
             const double parent = card["parent_index"].asNumber(-1);
             bool valid = parent >= 0 && parent < doc.partCount() && int(parent) == parent && parent != i;
             card.set("parent_id", valid ? double(doc.parts[int(parent)].id) : 0.0);
+            if (card.has("source_id") || card.has("source_index")) {
+                // A legacy source_id alone is ambiguous, even when it happens to exist.
+                const double source = card["source_index"].asNumber(-1);
+                bool known = source >= 0 && source < doc.partCount() && int(source) == source && source != i;
+                card.set("source_id", known ? double(doc.parts[int(source)].id) : 0.0);
+            }
             cards.set(std::to_string(doc.parts[i].id), card);
         }
         doc.projectSettings.set("sculptCards", cards);

@@ -1204,4 +1204,16 @@ TEST(sculpt_review_forms_camera_branch) {
     CHECK(reg.execute(d, "workspace_trim", {}).ok);
     CHECK(d.parts[0].data->bvhDirty);
     CHECK(d.partBvh(0).nodeCount() > 0);
+    std::string error;
+    auto path = (std::filesystem::temp_directory_path() / "sf-branch-binding-test.sfproj").string();
+    CHECK(saveProject(path, d, error));
+    Document reopened;
+    CHECK(reg.execute(reopened, "new_sphere", {{"subdivisions", 1.}}).ok);
+    CHECK(loadProject(path, reopened, error));
+    CHECK(reopened.partCount() == 2);
+    auto id = reopened.activePartInfo().id;
+    const auto& card = reopened.projectSettings["sculptCards"][std::to_string(id)];
+    CHECK(card["source_id"].asNumber() == reopened.parts[0].id);
+    CHECK(card["source_id"].asNumber() != id);
+    std::filesystem::remove(path);
 }
