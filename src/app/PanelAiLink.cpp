@@ -913,7 +913,7 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
          call.name == "surface_pattern" || call.name == "surface_fit" || call.name == "texture_views" ||
          call.name == "part_detach" || call.name == "part_bisect" || call.name == "part_join_copy" ||
          call.name == "mane_guide" || call.name == "sculpt_landmark" || call.name == "sculpt_merge_copy" ||
-         call.name == "sculpt_move" || call.name == "sculpt_lid") &&
+         call.name == "sculpt_relief" || call.name == "sculpt_move" || call.name == "sculpt_lid") &&
         (call.expectedVersion.empty() || !call.expectedPartId)) {
         deny("Supply expected_version and expected_part_id from sculpt_status");
         return;
@@ -921,7 +921,7 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
     if (strict && !read) {
         const auto& c = doc_.projectSettings["sculptCards"][std::to_string(activePartInfoId())];
         double depth = c["depth_limit"].asNumber();
-        if (call.name == "sculpt_move" && depth > 0 && argNumber(call.args, "depth", 0) > depth) {
+        if ((call.name == "sculpt_move" || call.name == "sculpt_relief") && depth > 0 && argNumber(call.args, "depth", 0) > depth) {
             deny("Move exceeds Part depth_limit");
             return;
         }
@@ -999,7 +999,7 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
         }
         size_t need = commandMemoryNeed(doc_.mesh, call.name, call.args);
         if (call.name == "part_detach" || call.name == "part_bisect") need = doc_.mesh.memoryBytes() * 4;
-        if (call.name == "sculpt_move") need = doc_.mesh.memoryBytes() * 2;
+        if (call.name == "sculpt_move" || call.name == "sculpt_relief") need = doc_.mesh.memoryBytes() * 2;
         if (call.name == "sculpt_merge_copy" || call.name == "part_join_copy")
             for (int i = 0; i < doc_.partCount(); i++)
                 if (doc_.parts[i].visible) need += doc_.partMesh(i).memoryBytes() * 2;

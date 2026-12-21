@@ -7,6 +7,7 @@
 #include "core/Skeleton.h"
 #include "core/TextureTransfer.h"
 #include "core/Tube.h"
+#include <sstream>
 
 namespace sf::forms {
 inline Json vectorJson(glm::vec3 p) {
@@ -21,6 +22,86 @@ inline bool vectorArg(const Args& a, const char* k, glm::vec3& v) {
     return sscanf(argString(a, k).c_str(), " %f,%f,%f %c", &v.x, &v.y, &v.z, &extra) == 3 &&
            std::isfinite(glm::length(v));
 }
+// A projected variable-width stroke. Axial depth and facing separate nearby sheets
+// (e.g. opposing folds). Use the strongest footprint once, even at crossing paths.
+inline CommandResult curveRelief(Document& d, const Args& a) {
+    const Mesh& src = d.mesh;
+    glm::vec3 n;
+    float depth = argNumber(a, "depth", 0), width = argNumber(a, "width", 1);
+    float height = argNumber(a, "height", 0), facing = argNumber(a, "facing", .05);
+    float strength = argNumber(a, "strength", 1), core = argNumber(a, "core", 0);
+    bool mask = argBool(a, "mask", false), fit = argBool(a, "fit", false);
+    if (!vectorArg(a, "axis", n) || !(glm::length(n) > 1e-6f && depth > 0 && width > 0 &&
+        facing >= -1 && facing < 1 && strength > 0 && strength <= 1 && core >= 0 && core < 1 &&
+        std::isfinite(depth + width + height)) || (!mask && !fit && !height))
+        return {false, "Invalid axis, depth, width, facing, strength, core or height"};
+    if (!d.activePartInfo().visible || src.multires || !src.tube.points.empty() ||
+        !src.forgespheres.empty() || src.normals.size() != src.positions.size())
+        return {false, "Select visible plain mesh with normals"};
+    n = glm::normalize(n);
+    std::vector<std::vector<TubePoint>> paths;
+    std::istringstream input(argString(a, "points"));
+    size_t count = 0;
+    std::string path, error;
+    while (std::getline(input, path, '/')) {
+        auto& line = paths.emplace_back();
+        if (!parseTubePoints(path, 0, line, error) || line.size() < 2 || (count += line.size()) > 256)
+            return {false, "Use 2+ points per path, 256 total. " + error};
+        for (auto& p : line)
+            if (!(p.radius > 0 && std::isfinite(glm::length(p.position) + p.radius * width +
+                                                 std::abs(height) * p.radius)))
+                return {false, "Supply finite points with positive radius"};
+    }
+    if (!count || count * src.positions.size() > 120000000ull) return {false, "Empty or too complex"};
+    Mesh m = src;
+    int layer = mask ? -1 : m.addLayer(argString(a, "name", "Curve relief"));
+    if (mask) m.mask.assign(src.vertexCount(), 1.f);
+    int changed = 0;
+    for (uint32_t i = 0; i < src.vertexCount(); ++i) {
+        if (src.vertexHidden(i) || src.maskAt(i) >= 1) continue;
+        float align = glm::dot(src.normals[i], n);
+        if (align <= facing) continue;
+        float best = 0, shift = 0;
+        for (const auto& line : paths) {
+            for (size_t j = 1; j < line.size(); ++j) {
+                const auto& u = line[j-1];
+                const auto& v = line[j];
+                glm::vec3 ab = v.position - u.position, q = src.positions[i] - u.position;
+                glm::vec3 side = ab - n * glm::dot(ab, n);
+                float len2 = glm::dot(side, side);
+                if (len2 < 1e-16f) continue;
+                float t = glm::clamp(glm::dot(q, side) / len2, 0.f, 1.f);
+                q -= ab * t;
+                float z = glm::dot(q, n), r = glm::mix(u.radius, v.radius, t);
+                if (std::abs(z) >= depth) continue;
+                float x = glm::length(q - z * n) / (r * width);
+                if (x >= 1) continue;
+                float w = (1 - glm::smoothstep(core, 1.f, x)) *
+                          (1 - glm::smoothstep(.76f, 1.f, std::abs(z) / depth));
+                if (w > best) {
+                    best = w;
+                    shift = glm::clamp(height * r - (fit ? z : 0.f), -depth, depth);
+                }
+            }
+        }
+        float w = best * strength * (1 - src.maskAt(i)) *
+                  glm::smoothstep(facing, std::min(1.f, facing + .24f), align);
+        if (!(w > 0) || (!mask && !shift)) continue;
+        if (mask) m.mask[i] = 1 - w;
+        else m.layers[layer].delta[i] = n * (w * shift);
+        ++changed;
+    }
+    if (!changed) return {false, "No editable vertices in curve footprint"};
+    if (!mask) {
+        m.evaluateAll();
+        m.recomputeAllNormals();
+    }
+    d.replaceMeshUndoable(std::move(m), mask ? "Curve mask" : "Curve relief");
+    if (!mask) d.activeLayer = layer;
+    return {true, (mask ? std::string("Masked") : "Layer " + std::to_string(layer)) +
+                  ", affected vertices " + std::to_string(changed)};
+}
+
 inline void card(Document& d, Json data) {
     Json cards = d.projectSettings["sculptCards"];
     if (!cards.isObject()) cards = Json::object();
@@ -451,6 +532,21 @@ inline void install(CommandRegistry& reg) {
                  card(d, c);
                  return result;
              }});
+    reg.add({"sculpt_relief",
+             "Emboss a curve on a new sculpt layer, or mask everything outside its footprint. Local coordinates. "
+             "Respects masks and hidden vertices. Preserves topology, skin and UVs.",
+             {{"points", T::String, "x,y,z,r | ... ; separate independent paths with /", true},
+              {"axis", T::String, "Outward x,y,z, also used to project the curve", true},
+              {"depth", T::Number, "Positive half depth and maximum displacement", true},
+              {"width", T::Number, "Footprint radius multiplier (default 1)", false},
+              {"height", T::Number, "Signed height in guide radii", false},
+              {"fit", T::Bool, "Measure height from guide instead of current surface", false},
+              {"mask", T::Bool, "Only restrict editable area to the curve", false},
+              {"facing", T::Number, "Minimum normal dot axis, -1 to below 1", false},
+              {"core", T::Number, "Flat fraction of radius, 0 to below 1", false},
+              {"strength", T::Number, "Blend, above 0 to 1", false},
+              {"name", T::String, "New sculpt layer name", false}},
+             curveRelief});
     reg.add({"sculpt_move",
              "Smooth local move on active mesh. Local coordinates, depth measured along normal. Honors masks and "
              "hidden vertices.",

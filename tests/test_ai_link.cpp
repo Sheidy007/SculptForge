@@ -1507,3 +1507,26 @@ TEST(animated_asset_roundtrip_placed_bind) {
     CHECK(reg.execute(d,"skeleton_reset").ok);
     CHECK(glm::length(d.mesh.positions[0]-baked[0])<1e-5f);
 }
+
+TEST(animated_asset_roundtrip_curve_relief) {
+    Document d;
+    CommandRegistry reg;
+    d.setMesh(makePlane(8, 2.f), "Test");
+    auto before = d.mesh.positions;
+    Args a{{"points", std::string("-.75,.04,0,.25|.75,.04,0,.25/0,.04,-.75,.25|0,.04,.75,.25")},
+           {"axis", std::string("0,1,0")}, {"height", .4}, {"depth", .2}, {"fit", true}};
+    CHECK(reg.execute(d, "sculpt_relief", a).ok);
+    CHECK(d.mesh.layers.size() == 1 && d.mesh.positions[0] == before[0]);
+    CHECK(std::abs(d.mesh.positions[40].y - .14f) < 1e-5f);
+    CHECK(undoOnce(d) && d.mesh.positions == before);
+    a["mask"] = true;
+    a["axis"] = std::string("0,-1,0");
+    CHECK(!reg.execute(d, "sculpt_relief", a).ok && !d.mesh.hasMask());
+    a["axis"] = std::string("0,1,0");
+    d.mesh.mask.assign(81, 0);
+    d.mesh.mask[41] = 1;
+    CHECK(reg.execute(d, "sculpt_relief", a).ok);
+    CHECK(d.mesh.positions == before && d.mesh.maskAt(40) == 0 && d.mesh.maskAt(0) == 1 && d.mesh.maskAt(41) == 1);
+    a["points"] = std::string("0,0,0,0|1,0,0,.5");
+    CHECK(!reg.execute(d, "sculpt_relief", a).ok);
+}
