@@ -483,6 +483,24 @@ TEST(texture_project_reference_orientation_alpha_undo) {
         CHECK(texel(t, 64, 112)[2] > 240 && texel(t, 64, 112)[0] < 15);
         CHECK(white(texel(t, 8, 64))); // source alpha prevents paint
         const auto after = t.pixels;
+        // The bridge transfers only a worker's packed delta to the live document.
+        Document worker = makeDoc(texturedPlane(8, 128));
+        Document live = makeDoc(texturedPlane(8, 128));
+        CHECK(reg.execute(worker, "texture_project", {{"path", file}, {"view", std::string("top")}}).ok);
+        auto* last = worker.undo.lastUndo();
+        CHECK(last && last->texture && last->texture->committed);
+        if (last && last->texture) {
+            CHECK(last->texture->bytes() < live.mesh.texture->bytes());
+            UndoRecord projected;
+            projected.texture = std::move(last->texture);
+            live.undo.push(std::move(projected));
+            live.mesh.texture = std::move(worker.mesh.texture);
+            live.mesh.paintToTexture = true;
+            CHECK(live.undo.undo(live.mesh, live.bvh));
+            CHECK(live.mesh.texture->pixels == before && live.mesh.texture->layers.empty());
+            CHECK(live.undo.redo(live.mesh, live.bvh));
+            CHECK(live.mesh.texture->pixels == after && live.mesh.texture->layers.size() == 1);
+        }
         CHECK(doc.undo.undo(doc.mesh, doc.bvh));
         CHECK(doc.mesh.texture->pixels == before && doc.mesh.texture->layers.empty());
         CHECK(doc.undo.redo(doc.mesh, doc.bvh));

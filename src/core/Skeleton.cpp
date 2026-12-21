@@ -14,6 +14,7 @@
 #include "core/MemoryGuard.h"
 #include "core/MeshTransform.h"
 #include "core/Parallel.h"
+#include "core/Parts.h"
 #include "core/PathStroke.h"
 #include "core/Symmetry.h"
 #include "core/SurfaceQuery.h"
@@ -666,11 +667,29 @@ void registerSkeletonCommands(CommandRegistry& reg) {
                false},
               {"name", T::String, "Rig name", false},
               {"source_id", T::Number, "Share this Part's skeleton", false},
+              {"bake_placement", T::Bool, "Apply rigid placement and positive uniform scale before binding. Keeps UVs and layers. Detach rigid followers first.", false},
               {"rigid", T::String, "Bind all vertices to a named joint (eyes, teeth etc.)", false}},
              [](Document& d, const Args& a) -> CommandResult {
-                 if (d.mesh.skin || !d.mesh.triangleCount() || d.mesh.multires || d.activePartInfo().moved() ||
+                 auto& part = d.activePartInfo();
+                 const bool moved = part.moved();
+                 if (d.mesh.skin || !d.mesh.triangleCount() || d.mesh.multires ||
                      !d.mesh.tube.empty() || !d.mesh.forgespheres.empty())
-                     return {false, "Select an unrigged, baked mesh with identity placement and no multires"};
+                     return {false, "Select an unrigged, baked mesh without multires"};
+                 const auto placement = part.transform;
+                 const float scale = glm::length(glm::vec3(placement[0]));
+                 if (moved) {
+                     if (!argBool(a, "bake_placement", false))
+                         return {false, "Part has a placement. To keep its world shape, set bake_placement=true"};
+                     if (d.linkCount(d.activePart) != 1 || d.mesh.micro || d.mesh.selectionSets || part.array.active())
+                         return {false, "Bake only unique meshes without micro detail, selection sets or arrays"};
+                     if (!(scale > 1e-6f && scale < 1e6f) || !(glm::length(glm::vec3(placement[3])) < 1e6f))
+                         return {false, "Invalid placement"};
+                     const glm::mat3 axes = glm::mat3(placement) / scale;
+                     const glm::mat3 error = glm::transpose(axes) * axes - glm::mat3(1.f);
+                     if (!(glm::determinant(axes) > 0.f && glm::length(error[0]) < 1e-4f &&
+                           glm::length(error[1]) < 1e-4f && glm::length(error[2]) < 1e-4f))
+                         return {false, "Only positive uniform scale and rigid placement are supported"};
+                 }
                  if (a.contains("source_id") == a.contains("joints")) return {false, "Supply only joints or source_id"};
                  auto rig = std::make_shared<SkinRig>();
                  std::vector<float> radii;
@@ -681,6 +700,9 @@ void registerSkeletonCommands(CommandRegistry& reg) {
                      if (i < 0 || d.parts[i].moved() || !skinFits(d.partMesh(i)) || !d.partMesh(i).skin->atBind())
                          return {false, "Source must be at bind with identity placement"};
                      rig->skeleton = d.partMesh(i).skin->skeleton;
+                     const auto& followers = d.projectSettings["jointFollowers"][std::to_string(rig->skeleton->figure)];
+                     if (!followers[part.name].asString().empty())
+                         return {false, "Detach this Part with skeleton_follow before binding"};
                      radii.assign(rig->skeleton->joints.size(), 1.f);
                  } else {
                      auto s = std::make_shared<Skeleton>();
@@ -722,6 +744,14 @@ void registerSkeletonCommands(CommandRegistry& reg) {
                  size_t count = d.mesh.vertexCount();
                  if (fixed < 0 && count * s.joints.size() > 80000000)
                      return {false, "Bind lower resolution mesh first or use rigid"};
+                 std::unique_ptr<Mesh> placed;
+                 if (moved) {
+                     placed = std::make_unique<Mesh>(placedMesh(d.mesh, placement));
+                     placed->frame.origin = glm::vec3(placement * glm::vec4(d.mesh.frame.origin, 1.f));
+                     placed->frame.axes = glm::mat3_cast(rotationOf(placement)) * d.mesh.frame.axes;
+                     placed->frame.scale *= scale;
+                 }
+                 const auto& base = (placed ? *placed : d.mesh).basePositions();
                  auto w = std::make_shared<SkinWeights>();
                  w->joints.resize(count);
                  w->weights.resize(count);
@@ -732,7 +762,7 @@ void registerSkeletonCommands(CommandRegistry& reg) {
                          ids.x = uint16_t(fixed);
                          weights.x = 1;
                      } else {
-                         auto p = d.mesh.basePositions()[i];
+                         auto p = base[i];
                          for (size_t j = 0; j < s.joints.size(); j++) {
                              glm::vec3 v = (p - glm::vec3(s.joints[j].bind[3])) / radii[j];
                              float score = 1 / (1e-5f + glm::dot(v, v));
@@ -754,7 +784,20 @@ void registerSkeletonCommands(CommandRegistry& reg) {
                  rig->pose.assign(s.joints.size(), glm::quat(1, 0, 0, 0));
                  UndoRecord r;
                  r.label = "Bind skeleton";
-                 r.skin = std::make_unique<SkinUndo>();
+                 if (placed) {
+                     BVH tree;
+                     tree.build(*placed);
+                     r.part = std::make_shared<PartStep>();
+                     r.part->id = part.id;
+                     r.part->isTransform = true;
+                     r.part->transform = placement;
+                     r.mesh = std::make_unique<Mesh>(std::move(d.mesh));
+                     d.mesh = std::move(*placed);
+                     d.bvh = std::move(tree);
+                     d.bvhDirty = false;
+                     part.transform = glm::mat4(1.f);
+                     d.modified = true;
+                 } else r.skin = std::make_unique<SkinUndo>();
                  d.mesh.skin = rig;
                  d.undo.push(std::move(r));
                  return {true, "Bound " + std::to_string(count) + " vertices to " + std::to_string(s.joints.size()) +

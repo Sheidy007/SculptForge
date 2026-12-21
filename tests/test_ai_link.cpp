@@ -1453,3 +1453,42 @@ TEST(animated_asset_roundtrip_local_mask_and_weight_fairing) {
     center["invert"]=true;
     CHECK(reg.execute(d,"mask_region",center).ok && m.maskAt(12)==0 && m.maskAt(11)==1);
 }
+
+TEST(animated_asset_roundtrip_placed_bind) {
+    CommandRegistry reg;
+    Document d;
+    d.setMesh(makePlane(3));
+    CHECK(reg.execute(d, "skeleton_bind", {{"joints",std::string("Base,-1,0,0,0,1|Tip,0,0,0,0,1")}}).ok);
+    const double id = d.activePartInfo().id;
+    d.addPart(makePlane(5), "Flexible", true, 1);
+    CHECK(d.activePartInfo().name=="Flexible");
+    const int i = d.mesh.addLayer("crease");
+    d.mesh.layers[i].delta[0] = glm::vec3(.01f,.02f,0);
+    d.mesh.setLayerWeight(i, .5f);
+    const auto initial = d.mesh.positions;
+    const auto uv = d.mesh.uvs;
+    glm::mat4 t(1.f);
+    t[0][0] = t[1][1] = t[2][2] = 1.2f;
+    t[3] = glm::vec4(.01f,.1f,-.07f,1);
+    d.activePartInfo().transform = t;
+    Args bind{{"source_id",id},{"rigid",std::string("Base")}};
+    CHECK(!reg.execute(d,"skeleton_bind",bind).ok);
+    bind["bake_placement"] = true;
+    d.activePartInfo().transform[0][0] = 2.f;
+    CHECK(!reg.execute(d,"skeleton_bind",bind).ok && !d.mesh.skin);
+    d.activePartInfo().transform = t;
+    CHECK(reg.execute(d,"skeleton_bind",bind).ok);
+    CHECK(!d.activePartInfo().moved() && d.mesh.skin && d.mesh.uvs==uv);
+    const auto baked = d.mesh.positions;
+    for(size_t k=0;k<baked.size();++k)
+        CHECK(glm::length(baked[k]-glm::vec3(t*glm::vec4(initial[k],1.f)))<1e-5f);
+    CHECK(std::abs(d.mesh.layers[i].delta[0].y-.024f)<1e-6f);
+    CHECK(undoOnce(d) && d.activePartInfo().transform==t && !d.mesh.skin && d.mesh.positions==initial);
+    CHECK(redoOnce(d) && !d.activePartInfo().moved() && d.mesh.skin && d.mesh.positions==baked);
+    CHECK(reg.execute(d,"mask_all").ok);
+    CHECK(reg.execute(d,"skeleton_weight",{{"joint",std::string("Tip")},{"strength",1.}}).ok);
+    CHECK(reg.execute(d,"skeleton_pose",{{"joint",std::string("Tip")},{"rotate",std::string("25,0,0")}}).ok);
+    CHECK(d.mesh.positions!=baked);
+    CHECK(reg.execute(d,"skeleton_reset").ok);
+    CHECK(glm::length(d.mesh.positions[0]-baked[0])<1e-5f);
+}

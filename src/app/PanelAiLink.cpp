@@ -294,6 +294,7 @@ struct App::AiLinkState {
     struct ProjectionResult {
         CommandResult status;
         std::shared_ptr<PaintTexture> texture;
+        std::unique_ptr<TextureStackUndo> delta;
     };
     std::future<ProjectionResult> projection;
     std::string projectionVersion;
@@ -633,9 +634,9 @@ void App::pollAiLink() {
                 if (result.status.ok) {
                     UndoRecord undo;
                     undo.label = "AI: Project reference";
-                    undo.texture = std::make_unique<TextureStackUndo>();
-                    undo.texture->texture = doc_.mesh.texture;
-                    undo.texture->paintToTexture = doc_.mesh.paintToTexture;
+                    // The worker already packed the previous stack against the projected one.
+                    // Keep that delta instead of retaining a full atlas for every projection.
+                    undo.texture = std::move(result.delta);
                     doc_.undo.push(std::move(undo));
                     doc_.mesh.texture = std::move(result.texture);
                     doc_.mesh.paintToTexture = true;
@@ -1119,7 +1120,11 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
             s.running = AiLinkState::Running{call, part, before, revision, start};
             s.projection = std::async(std::launch::async, [work = std::move(work), effective]() mutable {
                 auto result = runProjectionSnapshot(*work, effective);
-                return AiLinkState::ProjectionResult{result, work->mesh.texture};
+                auto* step = work->undo.lastUndo();
+                if (result.ok && (!step || !step->texture || !step->texture->committed))
+                    result = {false, "Projection did not produce a texture undo record"};
+                return AiLinkState::ProjectionResult{result, work->mesh.texture,
+                                                     result.ok ? std::move(step->texture) : nullptr};
             });
             redrawIn(.05);
         } catch (...) {
