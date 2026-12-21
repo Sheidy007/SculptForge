@@ -11,6 +11,7 @@
 #include "core/Document.h"
 #include "core/Json.h"
 #include "core/Mesh.h"
+#include "core/MemoryGuard.h"
 #include "core/MeshTransform.h"
 #include "core/Parallel.h"
 #include "core/PathStroke.h"
@@ -867,6 +868,7 @@ void registerSkeletonCommands(CommandRegistry& reg) {
              "Only nearby, similarly facing surface points participate. No change outside the requested group.",
              {{"source_id", T::Number, "Source Part ID", true}, {"distance", T::Number, "Maximum local distance", true},
               {"group", T::Number, "Optional target face group", false},
+              {"layers", T::Bool, "Also recover source sculpt layers on a blank target without changing its shape. Reports pose drivers for explicit relinking.", false},
               {"masked_only", T::Bool, "Blend only into masked vertices", false}},
              [](Document& d, const Args& a) -> CommandResult {
                  double id = argNumber(a, "source_id", 0), g = argNumber(a, "group", -1);
@@ -887,6 +889,18 @@ void registerSkeletonCommands(CommandRegistry& reg) {
                      int at = dst.skin->skeleton->find(j.path);
                      if (at < 0) return {false, "Incompatible skeleton"};
                      remap.push_back(at);
+                 }
+                 const bool layers = argBool(a, "layers", false);
+                 std::vector<SculptLayer> recovered;
+                 if (layers) {
+                     if (!dst.layers.empty() || dst.multires || dst.micro || src.layers.empty() ||
+                         src.layers.size() > 128 || !checkMemory(dst.memoryBytes() +
+                             dst.vertexCount() * (src.layers.size() + 1) * sizeof(glm::vec3)).enough)
+                         return {false, "Need source layers, blank target without subdivision and enough memory"};
+                     for (const auto& layer : src.layers) {
+                         if (layer.delta.size() != src.vertexCount()) return {false, "Source layer size mismatch"};
+                         recovered.push_back({layer.name, std::vector<glm::vec3>(dst.vertexCount(),glm::vec3(0)),layer.weight});
+                     }
                  }
                  TriangleBVH tree;
                  tree.build(src);
@@ -929,6 +943,11 @@ void registerSkeletonCommands(CommandRegistry& reg) {
                          w->joints[v][k] = uint16_t(items[k].second);
                          w->weights[v][k] = items[k].first / total;
                      }
+                     for (size_t k = 0; k < recovered.size(); ++k) {
+                         auto tri = src.triangles[hit.prim];
+                         const auto& delta = src.layers[k].delta;
+                         recovered[k].delta[v] = f * (hit.bary.x*delta[tri.x] + hit.bary.y*delta[tri.y] + hit.bary.z*delta[tri.z]);
+                     }
                      ++count;
                  }
                  if (!count) return {false, "No matching source surface"};
@@ -936,6 +955,22 @@ void registerSkeletonCommands(CommandRegistry& reg) {
                  rig->weights = w;
                  rig->rest.reset();
                  rig->posedHash = 0;
+                 if (layers) {
+                     Mesh result = dst;
+                     result.skin = rig;
+                     result.layers = std::move(recovered);
+                     result.base = result.positions;
+                     // Boolean output already includes the visible offsets at bind.
+                     for (const auto& layer : result.layers)
+                         for (size_t v = 0; v < result.vertexCount(); ++v)
+                             result.base[v] -= layer.delta[v] * layer.weight;
+                     auto drivers = d.projectSettings["poseDrivers"][driverKey(*src.skin->skeleton,d.parts[idx])];
+                     std::string msg = "Transferred " + std::to_string(count) + " weights and " +
+                         std::to_string(result.layers.size()) + " layers. Source drivers: " + drivers.dump();
+                     d.replaceMeshUndoable(std::move(result), "Recover skin and sculpt layers");
+                     d.activeLayer = -1;
+                     return {true, msg};
+                 }
                  UndoRecord r;
                  r.label = "Transfer skin weights";
                  r.skin = std::make_unique<SkinUndo>();

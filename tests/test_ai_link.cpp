@@ -1373,6 +1373,18 @@ TEST(animated_asset_roundtrip_surface_recovery) {
     run("skeleton_transfer",{{"source_id",id},{"distance",.1}});
     CHECK(d.mesh.skin->weights->joints[0].x == 1);
     CHECK(undoOnce(d) && d.mesh.skin->weights->joints[0].x == 0);
+    auto& donor = d.partMesh(d.partIndex(uint32_t(id)));
+    donor.addLayer("flex");
+    for (auto& delta : donor.layers[0].delta) delta.y = .04f;
+    donor.setLayerWeight(0,.5f);
+    const auto beforeTransfer = d.mesh.positions;
+    Args restore{{"source_id",id},{"distance",.1},{"layers",true}};
+    run("skeleton_transfer",restore);
+    CHECK(d.mesh.positions==beforeTransfer && d.mesh.layers.size()==1 && d.mesh.skin->weights->joints[0].x==1);
+    CHECK(!reg.execute(d,"skeleton_transfer",restore).ok);
+    d.mesh.setLayerWeight(0,1.f);
+    CHECK(std::abs(d.mesh.positions[0].y-beforeTransfer[0].y-.02f)<1e-5f);
+    CHECK(undoOnce(d) && d.mesh.layers.empty() && d.mesh.positions==beforeTransfer && d.mesh.skin->weights->joints[0].x==0);
     const int i = d.mesh.addLayer("crease");
     auto& l = d.mesh.layers[i];
     l.delta[0] = glm::vec3(0,.02f,0);
