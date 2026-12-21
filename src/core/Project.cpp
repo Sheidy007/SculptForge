@@ -1113,6 +1113,41 @@ struct LoadedPart {
     // after that), while the subdivision levels, topology and normals load.
     BVH bvh;
     std::thread bvhBuilder;
+    // On reload the old document must survive until all input has been validated.
+    // Keep one copy of byte-identical decoded images. The new texture still owns
+    // its own metadata, channels, layer IDs and UV caches.
+    std::shared_ptr<PaintTexture> previous;
+    bool deferredTopology = false;
+    void stageTexture(const std::shared_ptr<PaintTexture>& old) {
+        if (!old || !mesh.texture) return;
+        auto& t = *mesh.texture;
+        if (t.width != old->width || t.height != old->height || t.layers.size() != old->layers.size() ||
+            t.base != old->base || t.pixels != old->pixels) return;
+        for (size_t i = 0; i < t.layers.size(); ++i)
+            if (t.layers[i].rgba != old->layers[i].rgba) return;
+        previous = old;
+        std::vector<uint8_t>().swap(t.base);
+        std::vector<uint8_t>().swap(t.pixels);
+        for (auto& l : t.layers) std::vector<uint8_t>().swap(l.rgba);
+    }
+    void finishStaging() {
+        if (previous) {
+            auto& t = *mesh.texture;
+            const bool take = previous.use_count() == 1;
+            auto restore = [take](auto& dst, auto& src) {
+                if (take) dst.swap(src);
+                else dst = src; // Another mesh, renderer or snapshot still owns the old image.
+            };
+            restore(t.base, previous->base);
+            restore(t.pixels, previous->pixels);
+            for (size_t i = 0; i < t.layers.size(); ++i) restore(t.layers[i].rgba, previous->layers[i].rgba);
+            previous.reset();
+        }
+        if (deferredTopology) {
+            mesh.rebuildTopology();
+            mesh.recomputeAllNormals();
+        }
+    }
     LoadedPart() = default;
     LoadedPart(const LoadedPart&) = delete;
     ~LoadedPart() { finishBvh(); }
@@ -1548,7 +1583,12 @@ bool loadProject(const std::string& path, Document& doc, std::string& error) {
             readSelectionSets(r, sj["selection_sets"], s.mesh, skippedSets);
             readSkeleton(r, sj["skeleton"], s.mesh);
             // The BVH builds (on the pool) while the levels and topology load (off it), then the normals.
-            s.startBvh();
+            // Delay derived geometry for replacement scenes until setMesh releases
+            // the old scene. Part zero must be ready first. Micro needs topology now.
+            const int slot = int(parts.size()) - 1;
+            s.deferredTopology = slot > 0 && doc.partCount() > 1 && !sj["micro"].isObject() &&
+                                 !sj["subdiv"].isObject();
+            if (!s.deferredTopology) s.startBvh();
             r.parallelReads = !s.bvhBuilder.joinable();
             if (!readPaintLayers(r, sj["paint_layers"], s.mesh, error)) return false;
             if (!readTexture(r, sj["texture"], s.mesh, error)) return false;
@@ -1573,10 +1613,12 @@ bool loadProject(const std::string& path, Document& doc, std::string& error) {
                 fr->frame = frameFromJson(fj["frame"]);
                 s.mesh.frozen = std::move(fr);
             }
-            s.mesh.rebuildTopology();
-            s.finishBvh();
+            if (!s.deferredTopology) {
+                s.mesh.rebuildTopology();
+                s.finishBvh();
+                s.mesh.recomputeAllNormals();
+            }
             r.parallelReads = true;
-            s.mesh.recomputeAllNormals();
             if (const Json& mj = sj["micro"]; mj.isObject() && version >= 7) {
                 const int level = int(mj["level"].asNumber(0));
                 if (level < 1 || level > MicroMesh::kMaxLevel) {
@@ -1636,6 +1678,7 @@ bool loadProject(const std::string& path, Document& doc, std::string& error) {
                         return false;
                 }
             }
+            if (s.deferredTopology && slot < doc.partCount()) s.stageTexture(doc.partMesh(slot).texture);
             s.activeLayer = int(sj["active_layer"].asNumber(-1));
         }
         const double active = manifest["active_part"].asNumber(0);
@@ -1698,6 +1741,7 @@ bool loadProject(const std::string& path, Document& doc, std::string& error) {
             doc.parts[size_t(at)].array = parts[i].array;
             continue;
         }
+        parts[i].finishStaging();
         BVH* builtI = parts[i].finishBvh();
         const int at = doc.addPart(std::move(parts[i].mesh), parts[i].name, false, -1, builtI);
         Part& s = doc.parts[size_t(at)];

@@ -1530,3 +1530,30 @@ TEST(animated_asset_roundtrip_curve_relief) {
     a["points"] = std::string("0,0,0,0|1,0,0,.5");
     CHECK(!reg.execute(d, "sculpt_relief", a).ok);
 }
+
+TEST(animated_asset_roundtrip_reuse_texture_storage) {
+    Document d;
+    d.setMesh(makePlane(2));
+    d.addPart(makePlane(3), "Paint", true);
+    d.mesh.texture = makeTexture(32, 32);
+    auto& t = *d.mesh.texture;
+    addTextureLayer(t, "Detail");
+    t.layers[0].rgba[0] = 47;
+    t.layers[0].rgba[3] = 255;
+    compositeTextureAll(t);
+    auto path = scratchDir("sf_reuse_texture") + "/layers.sfproj";
+    std::string error;
+    CHECK(saveProject(path, d, error));
+    const auto* original = t.layers[0].rgba.data();
+    t.layers[0].name = "Not saved";
+    CHECK(loadProject(path, d, error));
+    CHECK(d.mesh.texture && d.mesh.texture->layers[0].rgba.data() == original);
+    CHECK(d.mesh.texture->layers[0].name == "Detail" && d.mesh.texture->pixels[0] == 47);
+    CHECK(d.mesh.normals.size() == d.mesh.positions.size() && d.mesh.normals[0].y > .99f);
+    auto held = d.mesh.texture;
+    CHECK(loadProject(path, d, error));
+    CHECK(d.mesh.texture != held && d.mesh.texture->pixels == held->pixels && held->layers[0].rgba[0] == 47);
+    d.mesh.texture->layers[0].rgba[4] = 77;
+    CHECK(loadProject(path, d, error));
+    CHECK(d.mesh.texture->layers[0].rgba[4] == held->layers[0].rgba[4]);
+}
