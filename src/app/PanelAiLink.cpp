@@ -547,6 +547,7 @@ void App::pollAiLink() {
     for (auto& e : events) {
         if (e.kind == AiLinkState::Event::Kind::Connected) {
             s.editorVisible = false;
+            if (aiPresentationMode()) touchReset();
             s.reviewCamera.reset();
             s.priorImage = {};
             s.priorId.clear();
@@ -2667,6 +2668,7 @@ void App::drawAiLink() {
         ImGui::End();
         ImGui::PopStyleVar();
         if (showEditor) {
+            touchReset(); // never deliver a pending viewer tap to an editor brush
             s.editorVisible = true;
             updateCameraAspect();
             redrawIn(0.0);
@@ -2693,6 +2695,7 @@ void App::drawAiLink() {
         ImGui::SameLine();
         if (s.editorVisible && s.session->authorizedLocal()) {
             if (ImGui::Button(tr("AI view"))) {
+                touchReset();
                 s.editorVisible = false;
                 updateCameraAspect();
                 redrawIn(0.0);

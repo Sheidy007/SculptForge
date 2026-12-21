@@ -184,6 +184,7 @@ void App::touchEvent(const SDL_Event& e) {
 
 // A tap of `fingers` fingers (2 to 4) on the 3D view ended: the gesture it is, when its setting is on.
 void App::touchRunTap(int fingers) {
+    if (aiPresentationMode()) return; // undo, redo and fullscreen are editor actions
     const bool on = fingers == 2 ? uiPrefs_.touchTapUndo || touchFingersNavigate() : fingers == 3 ? uiPrefs_.touchTapRedo
                     : fingers == 4 ? uiPrefs_.touchTapFullscreen : false;
     if (!on) return;
@@ -209,6 +210,7 @@ void App::touchRunTap(int fingers) {
 
 // Three fingers moved: up and down is the brush Size, left and right the Intensity (each only while its setting is on).
 void App::touchBrushUpdate() {
+    if (aiPresentationMode()) return;
     if (touchBrushFingers_ != 3) return;
     const bool locked = touchBrush_.axis() != BrushDrag::Axis::None;
     if (!touchBrush_.update(touch_.centroid())) return;

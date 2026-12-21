@@ -1292,6 +1292,9 @@ void registerPartCommands(CommandRegistry& reg) {
                  if (i < 0) return notFound(a);
                  Part& s = doc.parts[size_t(i)];
                  s.visible = argBool(a, "visible", !s.visible);
+                 // An explicit visibility layout supersedes an earlier Solo snapshot.
+                 // Switching the selected part alone still preserves that snapshot.
+                 for (auto& p : doc.parts) p.shownBeforeSolo = -1;
                  doc.modified = true;
                  return {true, s.name + (s.visible ? " shown" : " hidden")};
              }});
@@ -1421,6 +1424,7 @@ void registerPartCommands(CommandRegistry& reg) {
                          ++n;
                      }
                  if (n == 0) return {false, folder.name + " has no Parts"};
+                 for (auto& p : doc.parts) p.shownBeforeSolo = -1;
                  doc.modified = true;
                  return {true, folder.name + (show ? " shown" : " hidden")};
              }});

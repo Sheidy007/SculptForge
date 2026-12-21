@@ -340,6 +340,7 @@ void App::penButton(int button, bool down, float x, float y) {
     if (!canvasRect().contains(mouseX_, mouseY_) && canvasRect().contains(x, y)) mouseX_ = x, mouseY_ = y; // (nothing moved yet)
     x = mouseX_;
     y = mouseY_;
+    if (aiPresentationMode()) return; // the tip still navigates through onMouseDown
     if (radialPenButton(button, down, x, y)) return; // a radial menu's button (RadialMenu.cpp)
     // Invert and Smooth need nothing here: inputMods() reports them as Alt / Shift while held.
     const PenAction a = penButtonAction(button);

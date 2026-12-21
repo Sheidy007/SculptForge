@@ -2462,10 +2462,12 @@ void App::dispatchEvent(const SDL_Event& event) {
     // A members-only store build with its gate closed: every input goes to the gate screen (ImGui) and nothing else, no
     // card, menu, shortcut or canvas (PanelStoreMembership.cpp). One place, so no tool can be reached around it.
     if (storeGateEvent(e)) return;
+    const bool viewOnly = aiPresentationMode();
+    if (viewOnly && (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_DROP_FILE)) return;
     if (supportCardEvent(e)) return;  // the support card at launch takes clicks and keys while open
     if (whatsNewEvent(e)) return;     // so does What's New (WhatsNewPopup.cpp)
-    if (radialMouseEvent(e)) return;  // clicks on an open radial menu, and the buttons that open one (RadialMenu.cpp)
-    if (strokePopupMouseEvent(e)) return; // clicks on the open stroke popup (StrokePopup.cpp)
+    if (!viewOnly && radialMouseEvent(e)) return;
+    if (!viewOnly && strokePopupMouseEvent(e)) return;
     if (tierCardEvent(e)) return;     // the first-run tier card's buttons and keys (PanelHardwareTier.cpp)
     startBarEvent(e);                 // Esc answers the first start's question as New (PanelStartBar.cpp); the key still does its job
     if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE && !e.key.repeat && !ui::TextFieldFocused() &&
@@ -2576,7 +2578,7 @@ void App::dispatchEvent(const SDL_Event& event) {
     case SDL_EVENT_PEN_AXIS:
     case SDL_EVENT_PEN_BUTTON_DOWN:
     case SDL_EVENT_PEN_BUTTON_UP:
-        if (e.type == SDL_EVENT_PEN_DOWN) actions_.flushSequence(); // the pen starts a stroke: a first key waiting runs alone now
+        if (!viewOnly && e.type == SDL_EVENT_PEN_DOWN) actions_.flushSequence();
         handlePenEvent(e);
         break;
     case SDL_EVENT_FINGER_DOWN:
@@ -2596,7 +2598,7 @@ void App::dispatchEvent(const SDL_Event& event) {
         tabletDeviceEvent(e); // a tablet plugged in or out (Tablet.cpp)
         break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
-        actions_.flushSequence(); // a click is not the second key: the first key runs alone before it
+        if (!viewOnly) actions_.flushSequence();
         if (flying_) { // a click lands the flight (it neither sculpts nor orbits)
             setFly(false);
             break;
@@ -2617,7 +2619,7 @@ void App::dispatchEvent(const SDL_Event& event) {
     case SDL_EVENT_MOUSE_BUTTON_UP:
         // A right click that didn't drag: the QuickMenu (#22). (SDL's click for a pen button doesn't count: a pen
         // button opens it only when set to Right click, in penButton.)
-        if (e.button.button == SDL_BUTTON_RIGHT && e.button.which != SDL_PEN_MOUSEID) rightClickRelease();
+        if (!viewOnly && e.button.button == SDL_BUTTON_RIGHT && e.button.which != SDL_PEN_MOUSEID) rightClickRelease();
         centreClick_.release = e.button.button == SDL_BUTTON_MIDDLE; // (only its own release centres the view)
         centreClick_.upX = e.button.x; // (the event's own place: mouseX_ may be stale when a pen in range made the mouse's moves strays)
         centreClick_.upY = e.button.y;
@@ -2791,6 +2793,24 @@ BrushType App::activeBrush() const {
 }
 
 void App::onMouseDown(float x, float y, Uint8 button) {
+    // Shared by the mouse, delayed single-finger taps, the tip and the eraser.
+    // Decide before queuing strokes, sampling the surface or applying tool bindings.
+    if (aiPresentationMode()) {
+        if (drag_ != Drag::None) return;
+        mouseX_ = x;
+        mouseY_ = y;
+        dragFromPen_ = lastInputPen_;
+        pointerDragMoved_ = false;
+        rightClick_.down = rightClick_.pending = centreClick_.pending = false;
+        panFromAlt_ = rollPending_ = false;
+        orbitStarted_ = orbitPivotPicked_ = false;
+        orbitPivot_.reset();
+        const auto mods = SDL_GetModState();
+        if (button == SDL_BUTTON_MIDDLE || (mods & SDL_KMOD_SHIFT)) drag_ = Drag::Pan;
+        else if (button == SDL_BUTTON_RIGHT || ctrlDown(mods)) drag_ = Drag::Zoom;
+        else if (button == SDL_BUTTON_LEFT) drag_ = Drag::Orbit;
+        return;
+    }
     if (holdingPointer_ || strokeDraining() || !drainQueue_.empty()) { // the last stroke's dabs still being placed (or what waited for them): this press waits
         if (!holdingPointer_) drainQueue_.emplace_back(kHeldPress, Args{});
         holdingPointer_ = true;

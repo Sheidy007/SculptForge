@@ -1454,6 +1454,21 @@ TEST(animated_asset_roundtrip_local_mask_and_weight_fairing) {
     CHECK(reg.execute(d,"mask_region",center).ok && m.maskAt(12)==0 && m.maskAt(11)==1);
 }
 
+TEST(animated_asset_roundtrip_solo_after_explicit_layout) {
+    CommandRegistry reg;
+    Document d;
+    d.setMesh(makePlane(3));
+    d.addPart(makePlane(3), "Visible", false, 1);
+    d.addPart(makePlane(3), "Old", false, 2);
+    CHECK(reg.execute(d,"part_solo").ok);
+    CHECK(reg.execute(d,"part_visibility",{{"index",1.},{"visible",true}}).ok);
+    CHECK(d.parts[0].visible && d.parts[1].visible && !d.parts[2].visible);
+    CHECK(reg.execute(d,"part_solo").ok);
+    CHECK(!d.parts[1].visible && !d.parts[2].visible);
+    CHECK(reg.execute(d,"part_solo").ok);
+    CHECK(d.parts[0].visible && d.parts[1].visible && !d.parts[2].visible);
+}
+
 TEST(animated_asset_roundtrip_placed_bind) {
     CommandRegistry reg;
     Document d;
