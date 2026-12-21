@@ -298,6 +298,12 @@ mane_groom applies the new placement when building a fresh mesh.
 * With an active skinned mesh at bind, use `skeleton_follow joint=Head names="Fringe|Crown"` to carry unskinned Parts in project poses and samples. Give each Part a unique stable name, use a single skeleton for those Parts, and pass an empty joint to detach. Transforms are applied without flattening guides or painting over textures. Followers are project placements, not GLB skin weights.
 * `skeleton_clip action=key time=1 turns="Head,-12,0,0|Jaw,31,0,0"` stores a complete key without deforming the current scene. Unlisted joints use bind rotations. Omit turns to capture the current pose. Inspect with action=sample, then skeleton_reset.
 
+### Local corrections for moving surfaces
+
+* Use `mask_region min="0.28,-0.73,1.03" max="0.57,-0.38,1.45" mirror_x=true feather=0.04` in local mesh space. The optional `group` excludes shared boundary vertices. The optional `color="#ffffff" tolerance=0.12` filters vertex colour before painting. The box replaces the visible mask. Empty selections fail and leave the old mask intact. Stop on failure. For sculpting the selected region use `invert=true` with the mask, then `deform_stack` and `mask_clear`. Micro surfaces require the base level.
+* At bind, use a positive mask and `skeleton_smooth joint="Jaw" other="Head" iterations=6 strength=0.65` to blend just this pair across polygon edges. Other bones keep their share. A full vertex with no free slot for a missing bone stays fixed. Clear the mask and inspect the two joint channels with `sculpt_sections` and a pose sweep.
+* For a corrective needed only at intermediate poses, use `skeleton_driver layer="Fold" joint="Jaw" axis="x" start=4 end=18 release=38`. The layer peaks at 18 degrees and fades smoothly to zero at 38. Negative rotations use negative angles increasing in magnitude. Omitting release keeps the original plateau.
+
 ### mcp.32 — recover data on a rebuilt surface
 
 * Keep originals hidden in a named project. At bind, give both source and rebuilt part identity placement. Use live IDs from the same open document. Supply the current review version and expected target ID. Operations are explicit to keep new cavities independent of the exterior.

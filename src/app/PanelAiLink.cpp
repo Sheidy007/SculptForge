@@ -1178,6 +1178,7 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
                 tips.push("frame_pick");
                 tips.push("sculpt_pin");
                 tips.push("sculpt_handles");
+                tips.push("mask_region");
             } else if (stage == 6) {
                 tips.push("mesh_check");
                 tips.push("part_duplicate");
@@ -1193,6 +1194,7 @@ void App::aiLinkExecute(const link::AiLinkCall& call) {
                 tips.push("skeleton_info");
                 tips.push("skeleton_transfer");
                 tips.push("skeleton_driver");
+                tips.push("skeleton_smooth");
                 tips.push("sculpt_sections");
                 tips.push("skeleton_clip");
             } else {

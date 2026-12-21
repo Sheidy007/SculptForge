@@ -1390,4 +1390,54 @@ TEST(animated_asset_roundtrip_surface_recovery) {
     run("skeleton_clip",{{"action",std::string("key")},{"turns",std::string("Jaw,50,0,0")},{"time",0.}});
     run("skeleton_clip",{{"action",std::string("sample")},{"time",0.}});
     CHECK(d.mesh.layers[i].weight==1);
+    run("skeleton_reset");
+    Args curve{{"layer",std::string("crease")},{"joint",std::string("Jaw")},{"end",40.},{"release",30.}};
+    CHECK(!reg.execute(d,"skeleton_driver",curve).ok);
+    curve["release"]=60.;
+    run("skeleton_driver",curve);
+    run("skeleton_clip",{{"action",std::string("sample")},{"time",0.}});
+    CHECK(std::abs(d.mesh.layers[i].weight-.5f)<.001f);
+    run("skeleton_pose",{{"joint",std::string("Jaw")},{"rotate",std::string("60,0,0")},{"set",true}});
+    CHECK(d.mesh.layers[i].weight<.001f);
+    run("skeleton_reset");
+    curve["end"]=-20.;
+    curve["release"]=-40.;
+    run("skeleton_driver",curve);
+    run("skeleton_pose",{{"joint",std::string("Jaw")},{"rotate",std::string("-30,0,0")}});
+    CHECK(std::abs(d.mesh.layers[i].weight-.5f)<.001f);
+}
+
+TEST(animated_asset_roundtrip_local_mask_and_weight_fairing) {
+    Document d;
+    CommandRegistry reg;
+    d.setMesh(makePlane(4,2.f),"Test");
+    auto& m=d.mesh;
+    m.facegroups.assign(m.triangleCount(),2);
+    m.facegroups[0]=1;
+    Args box{{"min",std::string("-.1,-1,-2")},{"max",std::string("2,1,2")},
+             {"mirror_x",true},{"group",2.},{"color",std::string("#ffffff")}};
+    CHECK(reg.execute(d,"mask_region",box).ok);
+    CHECK(m.maskAt(0)==0 && m.maskAt(1)==0 && m.maskAt(12)==1 && m.maskAt(24)==1 && m.maskAt(20)==1);
+    box["group"]=4.;
+    CHECK(!reg.execute(d,"mask_region",box).ok && m.maskAt(12)==1);
+    CHECK(undoOnce(d) && m.maskAt(12)==0);
+    CHECK(reg.execute(d,"skeleton_bind",{{"joints",std::string("Head,-1,0,0,0,1|Jaw,0,0,0,0,1|Lip,0,0,0,0,1")},
+                                           {"rigid",std::string("Head")}}).ok);
+    Args center{{"min",std::string("-.4,-.4,-.4")},{"max",std::string(".4,.4,.4")},{"feather",.2}};
+    CHECK(reg.execute(d,"mask_region",center).ok);
+    CHECK(m.maskAt(12)==1 && m.maskAt(11)==0);
+    CHECK(reg.execute(d,"skeleton_weight",{{"joint",std::string("Jaw")},{"strength",1.}}).ok);
+    CHECK(reg.execute(d,"skeleton_weight",{{"joint",std::string("Lip")},{"strength",.2}}).ok);
+    auto before=m.skin->weights;
+    Args smooth{{"joint",std::string("Jaw")},{"other",std::string("Head")},{"strength",.5},{"iterations",1.}};
+    CHECK(reg.execute(d,"skeleton_smooth",smooth).ok);
+    glm::vec3 total(0);
+    for (int k=0;k<4;++k) total[m.skin->weights->joints[12][k]]+=m.skin->weights->weights[12][k];
+    CHECK(glm::distance(total,glm::vec3(.4f,.4f,.2f))<1e-5f);
+    CHECK(m.skin->weights->weights[11]==before->weights[11]);
+    CHECK(undoOnce(d) && m.skin->weights==before);
+    smooth["other"]=std::string("Jaw");
+    CHECK(!reg.execute(d,"skeleton_smooth",smooth).ok);
+    center["invert"]=true;
+    CHECK(reg.execute(d,"mask_region",center).ok && m.maskAt(12)==0 && m.maskAt(11)==1);
 }

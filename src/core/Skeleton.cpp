@@ -515,6 +515,13 @@ static void applyDrivers(const Json& drivers, Mesh& m, BVH& bvh, UndoRecord& r) 
         double degrees = std::remainder(360.0 * std::atan2(double(q[int(axis)]), double(q.w)) / 3.141592653589793, 360.0);
         double t = std::clamp((degrees - start) / (end - start), 0., 1.);
         float w = float(t * t * (3. - 2. * t));
+        if (spec["release"].isNumber()) {
+            double release = spec["release"].asNumber();
+            if ((release - end) * end > 0.) {
+                double u = std::clamp((degrees - end) / (release - end), 0., 1.);
+                w *= float(1. - u * u * (3. - 2. * u));
+            }
+        }
         if (!std::isfinite(w) || w == layer.weight) continue;
         r.skin->driven.emplace_back(i, layer.weight);
         layer.weight = w;
@@ -812,6 +819,7 @@ void registerSkeletonCommands(CommandRegistry& reg) {
              {{"layer", T::String, "Unique sculpt layer name", true},
               {"joint", T::String, "Joint name", false}, {"axis", T::String, "x, y or z", false},
               {"start", T::Number, "First angle, default 0", false}, {"end", T::Number, "Full angle", false},
+              {"release", T::Number, "Optional angle beyond end where this correction returns to zero", false},
               {"remove", T::Bool, "Detach this curve", false}},
              [](Document& d, const Args& a) -> CommandResult {
                  if (!skinFits(d.mesh) || !d.mesh.skin->atBind()) return {false, "Return to bind first"};
@@ -841,6 +849,12 @@ void registerSkeletonCommands(CommandRegistry& reg) {
                      spec.set("axis", axis);
                      spec.set("start", start);
                      spec.set("end", end);
+                     if (a.contains("release")) {
+                         const double release = argNumber(a, "release", 0);
+                         if (!((release - end) * end > 0. && std::abs(release) < 180))
+                             return {false, "Release must be beyond end in the same direction, below 180 degrees"};
+                         spec.set("release", release);
+                     }
                  }
                  curves.set(name, spec);
                  all.set(key, curves);
@@ -929,6 +943,78 @@ void registerSkeletonCommands(CommandRegistry& reg) {
                  d.undo.push(std::move(r));
                  dst.skin = rig;
                  return {true, "Transferred weights: " + std::to_string(count)};
+             }});
+    reg.add({"skeleton_smooth",
+             "Smooth the relative weights of two bones over masked vertices in bind pose. Preserves other influences.",
+             {{"joint", T::String, "First bone", true}, {"other", T::String, "Second bone", true},
+              {"iterations", T::Number, "1..48 passes, default 6", false},
+              {"strength", T::Number, "Per-pass mix (0,1], default .65", false}},
+             [](Document& d, const Args& a) -> CommandResult {
+                 auto& m = d.mesh;
+                 if (!skinFits(m) || !m.skin->atBind() || !m.hasMask()) return {false, "Mask a bound surface at rest first"};
+                 const auto& s = *m.skin->skeleton;
+                 const int j = s.find(argString(a,"joint")), k = s.find(argString(a,"other"));
+                 double passes = argNumber(a,"iterations",6), f = argNumber(a,"strength",.65);
+                 if (j < 0 || k < 0 || j == k || !(f > 0 && f <= 1 && passes >= 1 && passes <= 48 && floor(passes) == passes))
+                     return {false, "Need two distinct joints, strength (0,1] and 1..48 passes"};
+                 const auto& sw = *m.skin->weights;
+                 struct Target { uint32_t v; int first, second; float sum, next; };
+                 std::vector<Target> active;
+                 std::vector<float> ratio(m.vertexCount(), -1.f);
+                 for (uint32_t v = 0; v < m.vertexCount(); ++v) {
+                     if (m.vertexHidden(v)) continue;
+                     int x = -1, y = -1, free = -1;
+                     for (int h = 0; h < 4; ++h) {
+                         if (sw.weights[v][h] == 0) free = h;
+                         else if (sw.joints[v][h] == j) x = h;
+                         else if (sw.joints[v][h] == k) y = h;
+                     }
+                     if (x < 0 && y < 0) continue;
+                     const float first = x < 0 ? 0 : sw.weights[v][x];
+                     const float sum = first + (y < 0 ? 0 : sw.weights[v][y]);
+                     ratio[v] = first / sum;
+                     if (x < 0) x = free;
+                     if (y < 0) y = free;
+                     // A full vertex with only one of these bones is a boundary, never evict a third bone.
+                     if (x >= 0 && y >= 0 && m.maskAt(v) > 0) active.push_back({v,x,y,sum,ratio[v]});
+                 }
+                 if (active.empty()) return {false, "No editable pair under this mask"};
+                 for (int pass = 0; pass < int(passes); ++pass) {
+                     for (auto& p : active) {
+                         float total = 0;
+                         unsigned count = 0;
+                         for (auto u : m.polygonNeighbors(p.v)) if (ratio[u] >= 0) {
+                             total += ratio[u];
+                             ++count;
+                         }
+                         if (count) p.next = glm::mix(ratio[p.v], total / count, float(f) * m.maskAt(p.v));
+                     }
+                     for (const auto& p : active) ratio[p.v] = p.next;
+                 }
+                 auto w = std::make_shared<SkinWeights>(sw);
+                 size_t changed = 0;
+                 for (const auto& p : active) {
+                     const float value = p.sum * std::clamp(p.next,0.f,1.f);
+                     if (std::abs(value - sw.weights[p.v][p.first]) < 1e-7f) continue;
+                     w->joints[p.v][p.first] = uint16_t(j);
+                     w->joints[p.v][p.second] = uint16_t(k);
+                     w->weights[p.v][p.first] = value;
+                     w->weights[p.v][p.second] = p.sum - value;
+                     ++changed;
+                 }
+                 if (!changed) return {true, "No weight change"};
+                 auto rig = std::make_shared<SkinRig>(*m.skin);
+                 rig->weights = w;
+                 rig->rest.reset();
+                 rig->posedHash = 0;
+                 UndoRecord r;
+                 r.label = "Smooth joint weights";
+                 r.skin = std::make_unique<SkinUndo>();
+                 r.skin->rig = m.skin;
+                 m.skin = rig;
+                 d.undo.push(std::move(r));
+                 d.modified = true;
+                 return {true, "Smoothed weights: " + std::to_string(changed)};
              }});
     reg.add({"skeleton_weight",
              "Blend selected joint into masked vertices in bind pose. Mask 1 receives full strength. Hidden vertices "

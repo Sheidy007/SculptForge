@@ -8,6 +8,7 @@
 #include "core/Micro.h"
 #include "core/MicroHistory.h"
 #include "core/Noise.h"
+#include "core/PathStroke.h"
 #include "core/VertexPaint.h"
 #include "core/ScreenSelect.h"
 #include "core/Sculpt.h"
@@ -842,6 +843,64 @@ std::shared_ptr<MicroUndo> microMaskByNoise(Mesh& mesh, const NoiseField& field,
 
 void registerMaskingCommands(CommandRegistry& registry) {
     using T = ParamSpec::Type;
+    registry.add({"mask_region",
+                  "Select a feathered local 3D box. Filter by vertex colour and/or face group, optionally mirror across X. "
+                  "Empty selections fail without changing the mask. Use invert to sculpt only the selected patch.",
+                  {{"min",T::String,"Minimum local x,y,z",true}, {"max",T::String,"Maximum local x,y,z",true},
+                   {"feather",T::Number,"Width inside edges, local units",false},
+                   {"mirror_x",T::Bool,"Include reflected box",false},
+                   {"group",T::Number,"Only vertices entirely inside this face group",false},
+                   {"color",T::String,"Optional vertex colour #rrggbb",false},
+                   {"tolerance",T::Number,"Colour tolerance (0,1], default 0.15",false},
+                   {"invert",T::Bool,"Protect everything outside selection",false}},
+                  [](Document& doc, const Args& a) -> CommandResult {
+                      auto& m = doc.mesh;
+                      if (m.micro || !m.vertexCount()) return {false,"Requires a nonempty vertex surface"};
+                      glm::vec3 lo, hi, color;
+                      double group = argNumber(a,"group",-1), f = argNumber(a,"feather",0);
+                      float tol = float(argNumber(a,"tolerance",.15));
+                      bool mirror = argBool(a,"mirror_x",false), invert = argBool(a,"invert",false);
+                      if (!parseVec3(argString(a,"min"),lo) || !parseVec3(argString(a,"max"),hi) ||
+                          !glm::all(glm::greaterThan(hi,lo)) || !(f >= 0 && f <= 1e10 && tol > 0 && tol <= 1) ||
+                          !(group >= -1 && group <= UINT32_MAX && floor(group) == group))
+                          return {false,"Invalid bounds, feather, tolerance or face group"};
+                      std::string err;
+                      const bool filter = a.contains("color");
+                      if (filter && !colorArg(a,color,err)) return {false,"Invalid colour"};
+                      auto inside = [&](glm::vec3 p) {
+                          auto d = glm::min(p-lo,hi-p);
+                          float edge = std::min({d.x,d.y,d.z});
+                          return f > 0 ? smoothstep01(0,float(f),edge) : float(edge >= 0);
+                      };
+                      std::vector<float> values(m.vertexCount());
+                      size_t count = 0;
+                      for (uint32_t v = 0; v < m.vertexCount(); ++v) {
+                          if (m.vertexHidden(v)) continue;
+                          glm::vec3 p = m.positions[v];
+                          float w = inside(p);
+                          if (mirror) w = std::max(w,inside({-p.x,p.y,p.z}));
+                          if (!(w > 0)) continue;
+                          if (group >= 0) {
+                              auto ring = m.vertexTriangles(v);
+                              if (ring.empty() || std::any_of(ring.begin(),ring.end(),[&](uint32_t t) {
+                                  return m.facegroupAt(t) != uint32_t(group);
+                              })) continue;
+                          }
+                          if (filter) {
+                              float d = glm::distance(m.colorAt(v,glm::vec3(1)),color) / 1.7320508f;
+                              w *= 1.f - smoothstep01(.8f*tol,tol,d);
+                          }
+                          values[v] = w;
+                          if (w > 0) ++count;
+                      }
+                      if (!count) return {false,"Empty region, previous mask retained"};
+                      auto r = UndoRecord::captureMask(m,"Mask region");
+                      if (maskPass(m,[&](const auto&, uint32_t v) { return invert ? 1.f-values[v] : values[v]; })) {
+                          doc.undo.push(std::move(r));
+                          doc.modified = true;
+                      }
+                      return {true,"Selected vertices: " + std::to_string(count)};
+                  }});
     // Wraps a mask operation as an undoable command.
     auto add = [&registry](std::string name, std::string label, std::string description, std::vector<ParamSpec> params,
                            std::function<bool(Mesh&, const Args&)> op,
