@@ -19,6 +19,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <stdexcept>
 
 namespace sf {
@@ -425,7 +426,33 @@ CommandResult projectTexture(Document& doc, const Args& a) {
     std::vector<unsigned char>().swap(bytes);
 
     TextureProjectionFrame frame;
-    if (!textureProjectionFrame(m, view, image.aspect(), margin, frame, err)) return {false, err};
+
+    // Reuse an orthographic review frame, including its crop and the active Part's placement.
+    // A screen tile has origin at the top left. The clip matrix uses positive Y up.
+    const bool calibrated = a.contains("view_proj");
+    const float edge = float(argNumber(a, "edge_fade", 0));
+    if (!(edge >= 0 && edge <= .5f)) return {false, "Edge fade must be 0..0.5"};
+    glm::mat4 clip(1);
+    if (calibrated) {
+        if (margin != 0 || a.contains("view")) return {false, "Use the review matrix alone without view or margin"};
+        std::istringstream input(argString(a,"view_proj"));
+        for (int col=0;col<4;col++) for (int row=0;row<4;row++)
+            if (!(input >> clip[col][row]) || !std::isfinite(clip[col][row]))
+                return {false, "Expected 16 finite column-major numbers"};
+        std::string extra;
+        if (input >> extra || clip[0][3] || clip[1][3] || clip[2][3] || clip[3][3]!=1)
+            return {false, "Expected an orthographic review matrix"};
+        frame.rayDistance = glm::length(m.bounds().extent()) * 1.5f;
+        if (!(frame.rayDistance > 0 && std::isfinite(frame.rayDistance))) return {false, "Invalid projection bounds"};
+        frame.epsilon = std::max(frame.rayDistance / 1.5f * 1e-5f, 1e-8f);
+        clip *= doc.activePartInfo().transform;
+        const auto rows = glm::transpose(clip);
+        auto axis = glm::cross(glm::vec3(rows[0]),glm::vec3(rows[1]));
+        float length = glm::length(axis);
+        if (!(length > 1e-12f && std::isfinite(length) && glm::dot(axis,glm::vec3(rows[2])) < 0))
+            return {false, "Invalid review or reflected Part placement"};
+        frame.eye = axis / length;
+    } else if (!textureProjectionFrame(m, view, image.aspect(), margin, frame, err)) return {false, err};
 
     // Use a temporary UV coverage map and layer. The document is unchanged if
     // no texels are visible, the image is transparent or validation fails.
@@ -455,11 +482,13 @@ CommandResult projectTexture(Document& doc, const Args& a) {
             std::clamp(1.0f - glm::dot(masks, glm::vec3(b0, b1, b2)), 0.0f, 1.0f);
         if (weight <= 0.0f) return;
         const glm::vec3 p = p0 * b0 + p1 * b1 + p2 * b2;
-        const glm::vec2 uv = frame.uv(p);
+        const glm::vec2 uv = calibrated
+            ? glm::vec2(.5f) + glm::vec2(.5f,-.5f)*glm::vec2(clip*glm::vec4(p,1.f)) : frame.uv(p);
         const float u = uv.x, v = uv.y;
         if (!(u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f)) return;
         const glm::vec4 c = projectionSample(image, u, v);
-        const int alpha = int(std::lround(std::clamp(c.w * weight, 0.0f, 255.0f)));
+        const float blend = edge > 0 ? glm::smoothstep(0.f,edge,std::min({u,v,1.f-u,1.f-v})) : 1.f;
+        const int alpha = int(std::lround(std::clamp(c.w * weight * blend, 0.0f, 255.0f)));
         if (!alpha) return;
         // A forward-facing triangle may still be behind another one. Compare
         // the first orthographic BVH hit to the texel's actual surface point.
@@ -785,6 +814,8 @@ void registerTextureCommands(CommandRegistry& reg) {
                false},
               {"size", T::String, "New texture only: 1k (default), 2k, 4k (memory permitting).", false},
               {"layer", T::String, "New layer name. Default Projection <view>.", false},
+              {"view_proj", T::String, "Optional 16 space-separated world_to_clip_columns of one orthographic review tile, instead of view/margin.", false},
+              {"edge_fade", T::Number, "Soft patch border, fraction of image 0..0.5, default 0.", false},
               {"margin", T::Number, "Reference frame padding per side relative to fitted bounds, 0..0.5. Default 0.",
                false},
               {"opacity", T::Number, "Source coverage multiplier >0..1. Default 1.", false},

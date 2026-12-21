@@ -487,6 +487,19 @@ TEST(texture_project_reference_orientation_alpha_undo) {
         CHECK(doc.mesh.texture->pixels == before && doc.mesh.texture->layers.empty());
         CHECK(doc.undo.redo(doc.mesh, doc.bvh));
         CHECK(doc.mesh.texture->pixels == after);
+        CHECK(doc.undo.undo(doc.mesh,doc.bvh));
+        Args tile{{"path",file},{"view_proj",std::string("1 0 0 0 0 0 -1 0 0 -1 0 0 0 0 0 1")}};
+        CHECK(reg.execute(doc,"texture_project",tile).ok);
+        CHECK(doc.mesh.texture->pixels==after);
+        CHECK(doc.undo.undo(doc.mesh,doc.bvh));
+        tile["view_proj"]=std::string("2 0 0 0 0 0 -1 0 0 -2 0 0 0 0 0 1");
+        tile["edge_fade"]=.2;
+        CHECK(reg.execute(doc,"texture_project",tile).ok);
+        CHECK(white(texel(*doc.mesh.texture,64,16)));
+        CHECK(texel(*doc.mesh.texture,64,49)[1]<8);
+        CHECK(texel(*doc.mesh.texture,64,33)[1]>180);
+        tile["view_proj"]=std::string("1 0 0 0");
+        CHECK(!reg.execute(doc,"texture_project",tile).ok);
     }
     std::filesystem::remove(file);
 }

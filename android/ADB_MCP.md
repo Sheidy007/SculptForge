@@ -300,6 +300,8 @@ mane_groom applies the new placement when building a fresh mesh.
 
 ### Local corrections for moving surfaces
 
+In mcp.33, capture a single orthographic tile of the posed part, edit its colour without changing the crop, and pass its 16 space-separated `world_to_clip_columns` to `texture_project view_proj=...` with `edge_fade=0.1`. Omit view and margin. Keep the same placement, pose and camera. Preserve neighbouring parts with masks because the occlusion check only considers the active mesh. Confirm the projection from both sides before saving.
+
 * Use `mask_region min="0.28,-0.73,1.03" max="0.57,-0.38,1.45" mirror_x=true feather=0.04` in local mesh space. The optional `group` excludes shared boundary vertices. The optional `color="#ffffff" tolerance=0.12` filters vertex colour before painting. The box replaces the visible mask. Empty selections fail and leave the old mask intact. Stop on failure. For sculpting the selected region use `invert=true` with the mask, then `deform_stack` and `mask_clear`. Micro surfaces require the base level.
 * At bind, use a positive mask and `skeleton_smooth joint="Jaw" other="Head" iterations=6 strength=0.65` to blend just this pair across polygon edges. Other bones keep their share. A full vertex with no free slot for a missing bone stays fixed. Clear the mask and inspect the two joint channels with `sculpt_sections` and a pose sweep.
 * For a corrective needed only at intermediate poses, use `skeleton_driver layer="Fold" joint="Jaw" axis="x" start=4 end=18 release=38`. The layer peaks at 18 degrees and fades smoothly to zero at 38. Negative rotations use negative angles increasing in magnitude. Omitting release keeps the original plateau.
